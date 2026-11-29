@@ -113,6 +113,7 @@ public static class DevelopmentDataSeeder
         await EnsureTestCoursesAsync(db, instructor.Id, departmentIds);
         await EnsureSampleCoursesAsync(db, instructor.Id, [.. departmentIds.Take(3)]);
         await EnsureSampleCourseContentAsync(db);
+        await EnsureSampleEmptyLessonAsync(db);
 
         // ENROLLMENTS
         var enrollmentExists = await db.Enrollments
@@ -174,8 +175,19 @@ public static class DevelopmentDataSeeder
             db.Lessons.Add(new Lesson
             {
                 ActivityId = activity.Id,
-                ContentMarkdown = "# Welcome to VP-LMS\n\nThis is the first lesson in the development course."
+                // ContentMarkdown = "#Welcome to VP-LMS\n\nThis is the first lesson in the development course."
+                ContentMarkdown = File.ReadAllText("markdown-sample-data.md")
             });
+        }
+        else
+        {
+            var lesson = await db.Lessons
+                .IgnoreQueryFilters()
+                .FirstAsync(x => x.ActivityId == activity.Id);
+            lesson.ContentMarkdown = File.ReadAllText("markdown-sample-data.md");
+            db.Lessons.Update(lesson);
+
+            await db.SaveChangesAsync();
         }
 
         var assignmentActivity = await db.CourseActivities
@@ -780,5 +792,36 @@ public static class DevelopmentDataSeeder
 
             await db.SaveChangesAsync();
         }
+    }
+
+    private static async Task EnsureSampleEmptyLessonAsync(AppDbContext db)
+    {
+        var moduleId = (await db.CourseModules
+            .SingleAsync(m =>
+                m.Course.Title == "Introduction to Programming" &&
+                m.Title == "Getting Started with Programming")
+            ).Id;
+
+        var activities = await db.CourseActivities
+            .Where(a => a.ModuleId == moduleId && a.Type == ActivityType.Lesson)
+            .ToListAsync();
+
+        foreach (var activity in activities)
+        {
+            var lesson = await db.Lessons.
+                FirstOrDefaultAsync(l => l.ActivityId == activity.Id);
+            if (lesson is not null)
+                continue;
+
+            lesson = new Lesson
+            {
+                ActivityId = activity.Id,
+                ContentMarkdown = ""
+            };
+
+            db.Lessons.Add(lesson);
+        }
+
+        await db.SaveChangesAsync();
     }
 }

@@ -40,6 +40,7 @@ import { useApi } from "@/lib/use-api";
 import { LoadingState, ErrorState } from "@/shared/components/api-states";
 import { courseApi } from "@/features/courses/api/course-api";
 import type { ModuleResponse } from "@/features/courses/api/course-api";
+import { WorkspaceLesson } from "@/features/courses/components/workspace-lesson";
 import { ActivityType as ApiActivityType, type ActivityResponse } from "@/features/activity/activity-api";
 import type { PaginatedResponse } from "@/shared/types";
 import { ApiError } from "@/lib/api-client";
@@ -1163,9 +1164,13 @@ function WorkspaceActivities({ module, page, onPageChange, onBack }: {
                         </Badge>
                         <h2 className="text-2xl font-bold tracking-tight">{selectedActivity.title}</h2>
                     </div>
-                    <Card><CardContent className="py-8 text-sm text-muted-foreground">
-                        You can browse this activity's title and type here. Its content and participation screen are not included in this workspace yet.
-                    </CardContent></Card>
+                    {selectedActivity.type === ApiActivityType.Lesson ? (
+                        <WorkspaceLesson key={selectedActivity.id} activityId={selectedActivity.id} />
+                    ) : (
+                        <Card><CardContent className="py-8 text-sm text-muted-foreground">
+                            You can browse this activity's title and type here. Its content and participation screen are not included in this workspace yet.
+                        </CardContent></Card>
+                    )}
                     <Button variant="outline" onClick={() => setSelectedActivity(null)}>
                         <ArrowLeftIcon className="size-4" /> Back to activities
                     </Button>

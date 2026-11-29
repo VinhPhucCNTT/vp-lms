@@ -6,7 +6,7 @@ VP-LMS is a learning-management application with a React/Vite/TypeScript fronten
 
 ## Current milestone
 
-The PostgreSQL API Integration Testing Foundation is complete and independently verified locally. Following the test README, the project owner ran all 37 database-free tests successfully, provisioned the dedicated PostgreSQL database and role, and passed the full backend suite with `VP_LMS_TEST_DB` configured. The environment variable was removed after testing.
+Student Lesson Content Rendering is complete and manually verified for read-only Markdown in the student course workspace.
 
 ## Completed and verified
 
@@ -73,6 +73,21 @@ Authorization changes cover `GET /api/course/{courseId}`, `GET /api/course/{cour
 - A fresh dedicated PostgreSQL database successfully applied all seven migrations. The 13 integration cases passed twice, and both runs left zero fixture rows. The 37 database-free tests also passed.
 - Coverage includes authorization, publication and deletion rules, pagination, response contracts, and recent-access persistence. Local provisioning and test commands are in `Backend/Backend.Api.Tests/README.md`.
 
+### Student Lesson Content Rendering
+
+**Automated verification**
+
+- The backend API build and Vite production build passed. The frontend TypeScript check reported the same 103 diagnostics as the pre-change baseline.
+- All 40 database-free tests and all 23 PostgreSQL integration tests passed. The integration suite used a temporary dedicated test database and left zero fixture rows. Lesson coverage includes Sqid consistency, enrollment and owner access, publication and deletion restrictions, missing and empty content, and the absence of progress or recent-access writes.
+- A Markdown renderer smoke check verified formatting and safe links, and confirmed that raw HTML and images were omitted and unsafe URL schemes produced no clickable links.
+
+**Manual frontend verification**
+
+- The richer development Markdown fixture rendered headings, paragraphs, lists, emphasis, code blocks, and ordinary links correctly.
+- **Back to activities** and the module breadcrumb returned to the same activity-list page. The **Modules** breadcrumb returned to the module list, and the workspace back button returned to **My Courses**.
+- Empty and whitespace-only Markdown showed the empty-content message. HTTP 404 showed the unavailable-content message. Failed requests showed an error, and retry succeeded after the failure was removed.
+- Throttled requests did not show stale lesson content after navigation. Non-lesson activities remained metadata-only and issued no lesson requests.
+
 ## Current known issues
 
 - The full frontend TypeScript check has unrelated errors in course workspace, activity, admin, assessment, shared UI, and legacy mock-data code; the Vite production build succeeds.
@@ -80,10 +95,13 @@ Authorization changes cover `GET /api/course/{courseId}`, `GET /api/course/{cour
 - The workspace appears to issue duplicate course, module, and activity GET requests during development. The cause is unconfirmed and investigation is deferred.
 - The backend test-project build reported vulnerability warnings for AutoMapper 16.1.1 (`NU1903`, `GHSA-6vhm-j9h7-f9gh` and `GHSA-gpwp-5797-mjff`). Dependency remediation is outstanding.
 - Development databases may retain the older file-only version of the seeded assignment.
+- Markdown fragment links such as `#overview` update the URL without scrolling to the heading. The cause is unconfirmed, and internal heading-anchor support is deferred.
+- Lesson update and publish handlers still resolve course ownership through a module lookup using an activity ID. Correcting mutation authorization is deferred.
 
 ## Deferred features
 
-- Student lesson content, activity participation from the course workspace, and progress tracking.
+- Lesson attachments and progress tracking are unimplemented in the student course workspace. The instructor lesson authoring workflow remains unverified.
+- Activity participation from the course workspace.
 - Assessment authoring, question-bank management, and complete student/instructor assessment flows.
 - Coding problem listings/history and the RabbitMQ/Docker judge worker.
 - Instructor assignment authoring/grading UI, admin reporting, activity feed, announcements, and gradebook.

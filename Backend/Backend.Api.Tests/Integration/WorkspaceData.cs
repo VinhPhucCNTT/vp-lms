@@ -1,3 +1,4 @@
+using Backend.Persistence.Entities.Content;
 using Backend.Persistence.Entities.Courses;
 using Backend.Persistence.Entities.Users;
 using Isopoh.Cryptography.Argon2;
@@ -7,6 +8,7 @@ namespace Backend.Api.Tests.Integration;
 
 internal sealed class WorkspaceData(WorkspaceApiFactory api) : IAsyncDisposable
 {
+    internal const string LessonMarkdown = "# Lesson heading\n\nRead **this** first.";
     private const string Password = "Workspace-test-login-only!";
     private readonly string marker = $"workspace-it-{Guid.NewGuid():N}";
     private long[] userIds = [];
@@ -25,6 +27,7 @@ internal sealed class WorkspaceData(WorkspaceApiFactory api) : IAsyncDisposable
     internal string CourseUrl => $"/api/course/{api.Encode(Course.Id)}";
     internal string ModulesUrl => $"{CourseUrl}/modules";
     internal string ActivitiesUrl(CourseModule module) => $"/api/module/{api.Encode(module.Id)}/activities";
+    internal string LessonUrl(CourseActivity activity) => $"/api/lesson/{api.Encode(activity.Id)}";
 
     internal async Task SeedAsync()
     {
@@ -47,6 +50,7 @@ internal sealed class WorkspaceData(WorkspaceApiFactory api) : IAsyncDisposable
         DeletedModule = AddModule("Deleted", 1, deleted: true);
         SecondActivity = AddActivity(MainModule, "Assignment", 20, ActivityType.Assignment);
         FirstActivity = AddActivity(MainModule, "Lesson", 10, ActivityType.Lesson);
+        FirstActivity.Lesson = new Lesson { ContentMarkdown = LessonMarkdown };
         AddActivity(MainModule, "Draft", 5, ActivityType.Assessment, published: false);
         AddActivity(MainModule, "Deleted", 1, ActivityType.Problem, deleted: true);
         AddActivity(DraftModule, "Published child", 0, ActivityType.Lesson);

@@ -1,4 +1,5 @@
 using AutoMapper;
+using Backend.Api.Core.Authorization;
 using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
 using Backend.Api.Services.Courses;
@@ -6,12 +7,13 @@ using Backend.Persistence.Data;
 using Backend.Persistence.Entities.Content;
 using Backend.Persistence.Entities.Courses;
 using Microsoft.EntityFrameworkCore;
+using Sqids;
 
 namespace Backend.Api.Services.Content;
 
 public interface ILessonService
 {
-    public Task<LessonResponse?> GetLessonByIdAsync(long activityId);
+    public Task<LessonResponse?> GetLessonByIdAsync(long activityId, CancellationToken ct = default);
 
     public Task<LessonResponse> CreateAsync(long moduleId, LessonRequest request, CancellationToken ct = default);
 
@@ -22,24 +24,41 @@ public interface ILessonService
 
 public class LessonService(
     IDbContextFactory<AppDbContext> dbFactory,
-    IMapper mapper) : ILessonService
+    IMapper mapper,
+    ICourseAuthorization courseAuthorization,
+    SqidsEncoder<long> sqidsEncoder) : ILessonService
 {
     private readonly IDbContextFactory<AppDbContext> _dbFactory = dbFactory;
     private readonly IMapper _mapper = mapper;
 
-    public async Task<LessonResponse?> GetLessonByIdAsync(long activityId)
+    public async Task<LessonResponse?> GetLessonByIdAsync(long activityId, CancellationToken ct = default)
     {
-        await using var db = await _dbFactory.CreateDbContextAsync();
-        var lesson = await db.Lessons
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var lessons = db.Lessons
             .AsNoTracking()
+            .Where(l => l.ActivityId == activityId && l.Activity.Type == ActivityType.Lesson)
+            .Where(l => !l.IsDeleted && !l.Activity.IsDeleted &&
+                !l.Activity.Module.IsDeleted && !l.Activity.Module.Course.IsDeleted);
+
+        var courseId = await lessons.Select(l => (long?)l.Activity.Module.CourseId).FirstOrDefaultAsync(ct);
+        if (courseId is null)
+            return null;
+
+        var access = await courseAuthorization.GetReadAccessAsync(courseId.Value, ct);
+        if (access is null)
+            return null;
+
+        var lesson = await lessons
+            .Where(l => l.Activity.Module.CourseId == courseId)
+            .Where(l => access.IsOwner || (l.Activity.IsPublished &&
+                l.Activity.Module.IsPublished && l.Activity.Module.Course.IsPublished))
             .Include(l => l.Activity)
-            .Where(l => l.ActivityId == activityId)
-            .FirstOrDefaultAsync();
+            .FirstOrDefaultAsync(ct);
 
         return lesson is null
             ? null
             : new LessonResponse(
-                _mapper.Map<ActivityDetailResponse>(lesson.Activity),
+                _mapper.Map<ActivityDetailResponse>(lesson.Activity) with { Id = sqidsEncoder.Encode(lesson.ActivityId) },
                 new LessonInfo(lesson.ContentMarkdown));
     }
 

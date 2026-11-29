@@ -25,13 +25,14 @@ public static class LessonEndpoints
         HandleGetById(
             string activityId,
             SqidsEncoder<long> sqidsEncoder,
-            ILessonService lessonService)
+            ILessonService lessonService,
+            CancellationToken ct)
     {
         var decoded = sqidsEncoder.Decode(activityId);
         if (decoded.Count != 1)
             return TypedResults.BadRequest();
 
-        var result = await lessonService.GetLessonByIdAsync(decoded[0]);
+        var result = await lessonService.GetLessonByIdAsync(decoded[0], ct);
         return result is not null
             ? TypedResults.Ok(result)
             : TypedResults.NotFound();
