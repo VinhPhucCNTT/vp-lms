@@ -8,7 +8,7 @@ VP-LMS is a learning-management application with a React/Vite/TypeScript fronten
 
 Milestone 6 (Student Assignment Participation within the Course Workspace) is complete. Both 6A (Assignment Access and Text Participation) and 6B (Secure File and Combined Assignment Participation) passed manual frontend acceptance.
 
-Milestone 7A (Timed Single-Choice Assessment Participation) is implemented and pending manual frontend acceptance. Full Student Assessment Participation remains incomplete.
+Milestone 7A (Timed Single-Choice Assessment Participation) is implemented and manually accepted. Full Student Assessment Participation remains incomplete.
 
 ## Completed and verified
 
@@ -104,8 +104,10 @@ Authorization changes cover `GET /api/course/{courseId}`, `GET /api/course/{cour
 
 ### Milestone 7A — Timed Single-Choice Assessment Participation
 
-- Implemented the single-choice start, resume, answer, expiry, and submission flow in the workspace and standalone assessment routes. The API enforces current access, attempt ownership, antiforgery, and result visibility. Manual frontend acceptance is pending.
+- Implemented the single-choice start, resume, answer, expiry, and submission flow in the workspace and standalone assessment routes. The API enforces current access, attempt ownership, antiforgery, and result visibility.
 - Automated verification passed 53 database-free tests, 115 PostgreSQL integration tests, and the backend Release and Vite production builds. TypeScript diagnostics decreased from 103 to 98 with no new diagnostics. Disposable migration and seed verification covered a fresh database, an upgrade preserving an existing attempt and assignment draft, and repeat seeding.
+- Manual frontend acceptance confirmed that starting, leaving, resuming and reloading preserved the attempt and saved answers. A manual submission with one incorrect answer yielded 2/3 correct, 7/10 points and a score of 7 out of 10. A second attempt was unavailable at the one-attempt limit.
+- Automatic expiration produced the Expired status and expected aggregate result. Returning restored activity-list page 2. Hidden results showed completion without scores or correct-answer counts. Blocking an answer save showed failure and retry controls without counting the answer as saved. Unblocking and retrying persisted the answer.
 
 ## Current known issues
 

@@ -1,6 +1,6 @@
 # VP-LMS architecture
 
-Source commit `c74b80dade85ce91fbf8aa321fd3ab9a41511aed` · Documentation date 2026-11-26
+Source commit `7c31b9bddc26f890d834d29e16a6fb7ed63b00b4` · Documentation date 2026-11-30
 
 ## Stack and ownership
 
@@ -17,8 +17,11 @@ Source commit `c74b80dade85ce91fbf8aa321fd3ab9a41511aed` · Documentation date 2
 
 - Browser pages call feature adapters through `Frontend/src/lib/api-client.ts`. The client reads `VITE_API_BASE_URL` and defaults to the local API. Minimal API handlers bind HTTP input, decode Sqid identifiers where applicable and use validators and services. Services use `IDbContextFactory<AppDbContext>` and map results to response DTOs, often with AutoMapper. Access decisions belong to the backend. Backend paths in this section and the judge section are relative to their respective projects.
 - `Endpoints/AuthEndpoints.cs` and `Services/Auth/AuthenticationService.cs` implement login and JWT issuance with Argon2 password verification. The API validates signature, issuer, audience and lifetime. The frontend keeps the token and user in local storage and sends the bearer header. The client fetches an antiforgery token and sends the cookie and `X-CSRF-TOKEN` on applicable mutations. The API enables credentialed CORS for the local Vite origin.
-- `Program.cs` defines student/admin and instructor/admin role policies. Endpoint authorization and service checks vary by route. `Core/Authorization/CourseAuthorization.cs` gates the three student workspace reads by ownership or enrollment and publication. `UserEndpoints.cs` references `IsAdmin`, with no matching registration found in `Program.cs`. Treat other routes as requiring individual review.
-- `Services/Content/FileService.cs` writes bytes beneath the configured local filesystem root and stores relative paths and metadata in PostgreSQL (`FileAsset`). `Endpoints/FileEndpoints.cs` returns the service's file result directly with stored content type and original name. Its GET mapping has no explicit authorization requirement. Assignment upload and submit are separate operations.
+- `Program.cs` defines student/admin and instructor/admin role policies. Endpoint authorization and service checks vary by route. `CourseAuthorization` gates workspace metadata and lesson reads by ownership or enrollment and publication. Student assignment and assessment access predicates require enrollment and a published, live course, module and activity of the correct type. Submission and attempt operations also check caller ownership and route associations. Assignment upload and submit and assessment start, answer-save and submit enforce antiforgery. `UserEndpoints.cs` references `IsAdmin`, with no matching registration found in `Program.cs`. Treat other routes as requiring individual review.
+- `Services/Content/FileService.cs` writes bytes beneath the configured local filesystem root and stores relative paths and metadata in PostgreSQL (`FileAsset`). `Endpoints/FileEndpoints.cs` returns the service's file result directly with stored content type and original name. Avatars and course images remain public. Assets under `submissions/` or linked to an assignment, including through a deleted link, require authentication, matching file and submission ownership, a live attachment link and current assignment access. Private responses use `Cache-Control: private, no-store`.
+
+- Assignment upload, submit and self-delete use a PostgreSQL transaction-scoped advisory lock per activity and student. Upload stages bytes and commits draft, file metadata and attachment link together. Known failures clean up staged files. A crash or ambiguous commit can leave an orphaned file.
+- Assessment start, answer-save and finalization use a separate transaction-scoped lock per activity and student. Answer saves check the last saved version. Grading and final status commit together. Expiry is processed by authorized attempt requests.
 
 ## Coding judge
 
@@ -28,7 +31,7 @@ The pipeline is implemented in source and remains unfinished as an end-to-end fe
 
 ## Testing
 
-`Backend/Backend.Api.Tests/README.md` describes the database-free suite and the opt-in PostgreSQL suite. `Integration/WorkspaceApiFactory.cs` hosts the actual API and tests authenticate through JWT login. The integration suite uses an explicitly configured dedicated database, migrated schema and isolated fixtures. Its scope is the three workspace read routes, including authorization, visibility, paging and recent access. [PROJECT_STATUS.md](../../PROJECT_STATUS.md) records earlier runs. This documentation review did not rerun the application test suites or exercise RabbitMQ/Docker.
+`Backend/Backend.Api.Tests/README.md` describes the database-free suite and the opt-in PostgreSQL suite. `Integration/WorkspaceApiFactory.cs` hosts the actual API and tests authenticate through JWT login. The integration suite uses an explicitly configured dedicated database, migrated schema and isolated fixtures. Coverage includes workspace and lesson reads, assignment access and submission modes, attachment privacy and failure recovery, and assessment authorization, timing, answer persistence, concurrent mutations, grading and result visibility. [PROJECT_STATUS.md](../../PROJECT_STATUS.md) records the latest reported results of 53 database-free and 115 PostgreSQL tests and distinguishes them from manual acceptance. This documentation review did not rerun the application test suites or exercise RabbitMQ/Docker.
 
 ## OpenAPI export
 
@@ -41,4 +44,4 @@ curl.exe --fail --silent --show-error http://localhost:5039/openapi/v1.json --ou
 
 Scalar is available at `http://localhost:5039/scalar/v1`. Use the document as a route and schema reference. It covers runtime-mapped endpoints, including Development routes. `Core/Helpers/BearerSecuritySchemeTransformer.cs` adds a bearer requirement to every documented operation, including public operations. Handlers returning generic `IResult` may have incomplete response metadata. Confirm status codes, authorization and antiforgery behavior against the handlers. No dedicated build-time exporter was found.
 
-The API built successfully. A Development host against disposable PostgreSQL returned HTTP 200 and parseable OpenAPI 3.1.1 JSON with 83 paths, 67 component schemas and a Bearer security scheme. Verification covered generation and JSON parsing. Scalar rendering and downstream client generation were outside this check.
+During the 2026-11-26 documentation review, the API built successfully. A Development host against disposable PostgreSQL returned HTTP 200 and parseable OpenAPI 3.1.1 JSON with 83 paths, 67 component schemas and a Bearer security scheme. Verification covered generation and JSON parsing. Scalar rendering and downstream client generation were outside this check.
