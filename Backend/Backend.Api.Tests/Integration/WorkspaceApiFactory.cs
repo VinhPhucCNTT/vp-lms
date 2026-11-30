@@ -19,6 +19,7 @@ public sealed class WorkspaceApiFactory : IAsyncLifetime
     private DirectoryInfo? storage;
     private IDbContextFactory<AppDbContext> DbFactory =>
         host!.Services.GetRequiredService<IDbContextFactory<AppDbContext>>();
+    internal string StorageRoot => storage!.FullName;
 
     public async Task InitializeAsync()
     {

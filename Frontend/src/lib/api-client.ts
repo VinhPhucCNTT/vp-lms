@@ -81,7 +81,7 @@ async function getAntiforgeryToken(): Promise<string> {
     return payload.token;
 }
 
-async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+async function requestResponse(path: string, opts: RequestOptions = {}): Promise<Response> {
     const { method = "GET", body, headers = {}, signal, skipAuth = false } = opts;
 
     const url = `${getBaseUrl()}${path}`;
@@ -149,6 +149,11 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
         throw new ApiError(res.status, message, errorBody);
     }
 
+    return res;
+}
+
+async function request<T>(path: string, opts: RequestOptions): Promise<T> {
+    const res = await requestResponse(path, opts);
     if (res.status === 204) {
         return undefined as T;
     }
@@ -167,6 +172,8 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
 export const api = {
     get: <T>(path: string, opts?: Omit<RequestOptions, "method" | "body">) =>
         request<T>(path, { ...opts, method: "GET" }),
+
+    getBlob: async (path: string) => (await requestResponse(path)).blob(),
 
     post: <T>(path: string, body?: unknown, opts?: Omit<RequestOptions, "method" | "body">) =>
         request<T>(path, { ...opts, method: "POST", body }),

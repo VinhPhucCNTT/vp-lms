@@ -1,4 +1,4 @@
-import { api, getBaseUrl } from "@/lib/api-client";
+import { api } from "@/lib/api-client";
 import type { Assignment, StudentActivity } from "@/types";
 
 export interface AssignmentResourceInfoDto {
@@ -56,7 +56,7 @@ export interface FileResponseDto {
 }
 
 interface AssignmentFileResponseDto {
-  resourceId: string;
+  activityId: string;
   fileInfo: FileResponseDto;
 }
 
@@ -131,8 +131,8 @@ export const assignmentApi = {
     }));
   },
 
-  getFileUrl(fileId: string): string {
-    return `${getBaseUrl()}/api/file/${fileId}`;
+  downloadAssignmentFile(fileId: string): Promise<Blob> {
+    return api.getBlob(`/api/file/${fileId}`);
   },
 
   mapAssignment,

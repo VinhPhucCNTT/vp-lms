@@ -6,7 +6,7 @@ VP-LMS is a learning-management application with a React/Vite/TypeScript fronten
 
 ## Current milestone
 
-Student Lesson Content Rendering is complete and manually verified for read-only Markdown in the student course workspace.
+Milestone 6A (Assignment Access and Text Participation) is implemented and manually accepted. Full Student Assignment Participation remains incomplete pending manual acceptance of Milestone 6B (Secure File and Combined Assignment Participation).
 
 ## Completed and verified
 
@@ -88,27 +88,32 @@ Authorization changes cover `GET /api/course/{courseId}`, `GET /api/course/{cour
 - Empty and whitespace-only Markdown showed the empty-content message. HTTP 404 showed the unavailable-content message. Failed requests showed an error, and retry succeeded after the failure was removed.
 - Throttled requests did not show stale lesson content after navigation. Non-lesson activities remained metadata-only and issued no lesson requests.
 
+### Milestone 6A — Assignment Access and Text Participation
+
+- Automated verification passed 40 database-free and 51 PostgreSQL integration tests, the backend and Vite builds, and a TypeScript comparison with the same 103 existing diagnostics. Development seed verification covered fresh, upgrade, and repeat runs.
+- Manual frontend acceptance covered assignment Markdown and restrictions, text submission and saved-state restoration in both entry points, validation without persisting rejected text, both workspace return controls, and the temporary standalone instruction for attached drafts. It also covered loading and retry, switching activities and courses, lesson rendering, and empty lessons.
+
+### Milestone 6B — Secure File and Combined Assignment Participation
+
+- Implemented shared file participation, authenticated attachment downloads, multipart antiforgery, and serialized submission mutations. Manual browser acceptance is pending.
+- Automated verification passed 40 database-free tests, 80 PostgreSQL integration tests, and the backend and Vite builds. The TypeScript comparison retained the 103 existing diagnostics. Disposable PostgreSQL seeding verified fresh, upgrade, and repeat runs and preserved an attached 6A draft.
+
 ## Current known issues
 
 - The full frontend TypeScript check has unrelated errors in course workspace, activity, admin, assessment, shared UI, and legacy mock-data code; the Vite production build succeeds.
 - Several frontend API modules/pages still use stale DTOs, missing methods, or backend routes that do not exist.
 - The workspace appears to issue duplicate course, module, and activity GET requests during development. The cause is unconfirmed and investigation is deferred.
 - The backend test-project build reported vulnerability warnings for AutoMapper 16.1.1 (`NU1903`, `GHSA-6vhm-j9h7-f9gh` and `GHSA-gpwp-5797-mjff`). Dependency remediation is outstanding.
-- Development databases may retain the older file-only version of the seeded assignment.
 - Markdown fragment links such as `#overview` update the URL without scrolling to the heading. The cause is unconfirmed, and internal heading-anchor support is deferred.
 - Lesson update and publish handlers still resolve course ownership through a module lookup using an activity ID. Correcting mutation authorization is deferred.
 
 ## Deferred features
 
 - Lesson attachments and progress tracking are unimplemented in the student course workspace. The instructor lesson authoring workflow remains unverified.
-- Activity participation from the course workspace.
+- Full assignment participation from the course workspace is pending Milestone 6B acceptance.
 - Assessment authoring, question-bank management, and complete student/instructor assessment flows.
 - Coding problem listings/history and the RabbitMQ/Docker judge worker.
 - Instructor assignment authoring/grading UI, admin reporting, activity feed, announcements, and gradebook.
-
-## Next potential milestone
-
-The next student-facing milestone has not been selected.
 
 ## Important development context
 

@@ -739,7 +739,10 @@ public static class DevelopmentDataSeeder
         ("Your First Programming Assignment", ActivityType.Assignment),
         ("Explain a Program", ActivityType.Assignment),
         ("Programming Reflection", ActivityType.Assignment),
-        ("Attach a Program Note", ActivityType.Assignment)
+        ("Attach a Program Note", ActivityType.Assignment),
+        ("Submit Program Output", ActivityType.Assignment),
+        ("Combine Code and Notes", ActivityType.Assignment),
+        ("Share a Run Log", ActivityType.Assignment)
         };
 
         for (int i = 0; i < moduleData.Length; i++)
@@ -937,6 +940,43 @@ public static class DevelopmentDataSeeder
                 ```
 
                 Submit your note as text, an attachment, or both.
+                """),
+            ("Submit Program Output", SubmissionType.File, 0, 0, """
+                ## Submit a program output file
+
+                **Save the output** of `dotnet run` in a text file and attach it.
+
+                - Include the greeting printed by your program.
+                - Use `run-output.txt` for the filename.
+
+                ```text
+                Hello, programmer!
+                ```
+                """),
+            ("Combine Code and Notes", SubmissionType.Both, 0, 200, """
+                ## Explain your code and show its output
+
+                For the **combined submission exercise**, attach `output.txt` and write a short explanation.
+
+                - Include the output you observed.
+                - Describe which line printed the message.
+
+                ```csharp
+                Console.WriteLine("Ready");
+                ```
+                """),
+            ("Share a Run Log", SubmissionType.Both, 0, 160, """
+                ## Share your run log
+
+                Record **what happened** when you ran your program.
+
+                - Include the command, such as `dotnet run`.
+                - Attach the log, write a summary, or use both.
+
+                ```text
+                dotnet run
+                Ready
+                ```
                 """)
         ];
 
@@ -966,6 +1006,7 @@ public static class DevelopmentDataSeeder
             .FirstOrDefaultAsync();
         if (assignment is null)
         {
+            var acceptsFiles = type is SubmissionType.File or SubmissionType.Both;
             db.Assignments.Add(new Assignment
             {
                 ActivityId = activity.Id,
@@ -973,9 +1014,9 @@ public static class DevelopmentDataSeeder
                 SubmissionType = type,
                 MinTextLength = min,
                 MaxTextLength = max,
-                AllowedExtensions = type == SubmissionType.Both ? [".txt", ".md", ".pdf"] : null,
-                MaxFileSizeKb = type == SubmissionType.Both ? 1024 : 0,
-                MaxFileCount = type == SubmissionType.Both ? 2 : null,
+                AllowedExtensions = acceptsFiles ? [".txt", ".md", ".pdf"] : null,
+                MaxFileSizeKb = acceptsFiles ? 1024 : 0,
+                MaxFileCount = acceptsFiles ? 2 : null,
                 OpenDate = now.AddDays(-1),
                 CloseDate = now.AddMonths(6)
             });

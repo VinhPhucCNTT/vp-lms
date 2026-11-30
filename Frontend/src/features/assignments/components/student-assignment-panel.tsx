@@ -13,6 +13,7 @@ import {
   assignmentApi,
   type AssignmentInfoDto,
   type AssignmentResponseDto,
+  type FileResponseDto,
   type SubmissionDetailDto,
 } from "@/features/assignments/api/assignment-api";
 
@@ -52,17 +53,16 @@ export function StudentAssignmentPanel({ activityId, inWorkspace = false }: {
   const submissionState = useApi(() =>
     readAssignmentResource(assignmentApi.getOwnSubmission(activityId)));
   const [savedSubmission, setSavedSubmission] = React.useState<SubmissionDetailDto | null>(null);
-  const [submissionText, setSubmissionText] = React.useState("");
+  const [draftText, setDraftText] = React.useState<string | null>(null);
   const [uploading, setUploading] = React.useState(false);
   const [uploadError, setUploadError] = React.useState<string | null>(null);
+  const [refreshError, setRefreshError] = React.useState(false);
+  const [downloading, setDownloading] = React.useState<string | null>(null);
+  const [downloadError, setDownloadError] = React.useState<string | null>(null);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
-  const submitPending = React.useRef(false);
+  const mutationPending = React.useRef(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
-
-  React.useEffect(() => {
-    setSubmissionText(submissionState.data?.submissionText ?? "");
-  }, [submissionState.data?.submissionText]);
 
   if (assignmentState.loading || submissionState.loading) {
     return <LoadingState label="Loading assignment..." />;
@@ -85,33 +85,61 @@ export function StudentAssignmentPanel({ activityId, inWorkspace = false }: {
   const closed = !!info.closeDate && now >= new Date(info.closeDate).getTime();
   const alreadySubmitted = submission.status === "submitted" || submission.status === "graded";
   const canSubmit = !upcoming && !closed && !alreadySubmitted;
-  const hasDraftAttachments = !alreadySubmitted && submission.files.length > 0;
-  const canSend = canSubmit && (!inWorkspace ||
-    (acceptsText(info) && !hasDraftAttachments && !!submissionText.trim()));
+  const submissionText = (alreadySubmitted ? submission.submissionText : draftText ?? submission.submissionText) ?? "";
   const maxFilesReached = info.maxFileCount !== null && submission.files.length >= info.maxFileCount;
+  const canUpload = canSubmit && acceptsFiles(info) && !uploading && !submitting && !maxFilesReached;
 
-  const handleFiles = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(event.target.files ?? []);
-    event.target.value = "";
-    if (files.length === 0 || !canSubmit || submitPending.current || uploading) return;
+  const refreshAttachments = async () => {
+    try {
+      setSavedSubmission(await assignmentApi.getOwnSubmission(activityId));
+      setRefreshError(false);
+    } catch {
+      setRefreshError(true);
+    }
+  };
 
+  const handleFiles = async (files: File[]) => {
+    if (files.length === 0 || !canUpload || mutationPending.current) return;
+
+    mutationPending.current = true;
     setUploadError(null);
     setUploading(true);
     try {
       for (const file of files) {
-        await assignmentApi.uploadAssignmentFile(activityId, file);
+        try {
+          const uploaded = await assignmentApi.uploadAssignmentFile(activityId, file);
+          setSavedSubmission((current) => {
+            const latest = current ?? submission;
+            return { ...latest, files: [...latest.files, uploaded] };
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Unable to upload this file.";
+          setUploadError(`${file.name}: ${message}`);
+          break;
+        }
       }
-      submissionState.reload();
-    } catch (error) {
-      setUploadError(error instanceof Error ? error.message : "Unable to upload this file.");
+      await refreshAttachments();
     } finally {
+      mutationPending.current = false;
+      setUploading(false);
+    }
+  };
+
+  const retryRefresh = async () => {
+    if (mutationPending.current) return;
+    mutationPending.current = true;
+    setUploading(true);
+    try {
+      await refreshAttachments();
+    } finally {
+      mutationPending.current = false;
       setUploading(false);
     }
   };
 
   const handleSubmit = async () => {
-    if (!canSend || uploading || submitPending.current) return;
-    submitPending.current = true;
+    if (!canSubmit || mutationPending.current) return;
+    mutationPending.current = true;
     setSubmitting(true);
     setSubmitError(null);
     try {
@@ -120,12 +148,33 @@ export function StudentAssignmentPanel({ activityId, inWorkspace = false }: {
         acceptsText(info) ? submissionText : null,
       );
       setSavedSubmission(result);
-      setSubmissionText(result.submissionText ?? "");
+      setDraftText(null);
+      setRefreshError(false);
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : "Unable to submit this assignment.");
     } finally {
-      submitPending.current = false;
+      mutationPending.current = false;
       setSubmitting(false);
+    }
+  };
+
+  const handleDownload = async (file: FileResponseDto) => {
+    setDownloading(file.id);
+    setDownloadError(null);
+    try {
+      const bytes = await assignmentApi.downloadAssignmentFile(file.id);
+      const url = URL.createObjectURL(bytes);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = file.originalFileName;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setDownloadError(error instanceof Error ? error.message : "Unable to download this file.");
+    } finally {
+      setDownloading(null);
     }
   };
 
@@ -145,9 +194,6 @@ export function StudentAssignmentPanel({ activityId, inWorkspace = false }: {
             <span>{submissionTypeLabel(info)}</span>
             {info.maxFileCount !== null && <span>Up to {info.maxFileCount} files</span>}
             {acceptsFiles(info) && <span>Max {info.maxFileSizeKb} KB each</span>}
-            {inWorkspace && acceptsFiles(info) && info.allowedExtensions && (
-              <span>Allowed types: {info.allowedExtensions.join(", ") || "None"}</span>
-            )}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
@@ -166,37 +212,52 @@ export function StudentAssignmentPanel({ activityId, inWorkspace = false }: {
               {alreadySubmitted && <p className="text-sm text-muted-foreground">Submitted {formatDate(submission.submittedOn)}</p>}
             </div>
 
-            {inWorkspace && (acceptsFiles(info) || hasDraftAttachments) && (
-              <p className="text-sm text-muted-foreground">
-                {hasDraftAttachments
-                  ? "This draft has attachments. Finish it on the Assignments page."
-                  : "Use the Assignments page to work with attachments."}
-              </p>
-            )}
-            {!inWorkspace && acceptsFiles(info) && (
+            {(acceptsFiles(info) || submission.files.length > 0) && (
               <div className="space-y-3">
-                <div className="rounded-lg border border-dashed p-6 text-center space-y-3">
+                {acceptsFiles(info) && <div
+                  className="rounded-lg border border-dashed p-6 text-center space-y-3"
+                  onDragOver={(event) => {
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = canUpload ? "copy" : "none";
+                  }}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    void handleFiles(Array.from(event.dataTransfer.files));
+                  }}
+                >
                   <PaperclipIcon className="size-8 text-muted-foreground mx-auto" />
                   <div>
                     <p className="font-medium text-sm">Attach your work</p>
+                    {canUpload && <p className="text-xs text-muted-foreground">Choose files or drop them here.</p>}
                     <p className="text-xs text-muted-foreground mt-1">
-                      {info.allowedExtensions?.join(", ") || "Allowed file types set by the instructor"}
+                      {info.allowedExtensions === null ? "Any file extension" : info.allowedExtensions.join(", ") || "No file extensions allowed"}
                     </p>
                   </div>
-                  <Input ref={fileInputRef} type="file" multiple={info.maxFileCount !== 1} onChange={handleFiles} className="hidden" disabled={!canSubmit || submitting || uploading || maxFilesReached} />
-                  <Button variant="outline" size="sm" onClick={() => fileInputRef.current?.click()} disabled={!canSubmit || submitting || uploading || maxFilesReached}>
+                  <Input ref={fileInputRef} type="file" multiple={info.maxFileCount !== 1} onChange={(event) => {
+                    const files = Array.from(event.currentTarget.files ?? []);
+                    event.currentTarget.value = "";
+                    void handleFiles(files);
+                  }} className="hidden" disabled={!canUpload} />
+                  <Button variant="outline" size="sm" onClick={() => fileInputRef.current?.click()} disabled={!canUpload}>
                     {uploading ? "Uploading..." : maxFilesReached ? "File limit reached" : "Choose files"}
                   </Button>
-                </div>
-                {uploadError && <p className="text-sm text-destructive">{uploadError}</p>}
+                </div>}
+                {uploadError && <p role="alert" className="text-sm text-destructive">{uploadError}</p>}
+                {refreshError && <div>
+                  <p role="alert" className="text-sm text-destructive">Could not refresh the saved attachments.</p>
+                  <Button variant="link" size="sm" onClick={() => void retryRefresh()} disabled={uploading || submitting}>
+                    Refresh attachments
+                  </Button>
+                </div>}
+                {downloadError && <p role="alert" className="text-sm text-destructive">{downloadError}</p>}
                 {submission.files.length > 0 && (
                   <div className="space-y-2">
                     {submission.files.map((file) => (
-                      <a key={file.id} href={assignmentApi.getFileUrl(file.id)} target="_blank" rel="noreferrer" className="flex items-center gap-2 rounded-md border p-3 text-sm hover:bg-muted/50">
+                      <button key={file.id} type="button" disabled={downloading !== null} onClick={() => void handleDownload(file)} className="flex w-full items-center gap-2 rounded-md border p-3 text-left text-sm hover:bg-muted/50">
                         <FileTextIcon className="size-4 text-muted-foreground" />
                         <span className="flex-1 truncate">{file.originalFileName}</span>
-                        <span className="text-xs text-muted-foreground">{Math.ceil(file.sizeInBytes / 1024)} KB</span>
-                      </a>
+                        <span className="text-xs text-muted-foreground">{downloading === file.id ? "Downloading..." : `${Math.ceil(file.sizeInBytes / 1024)} KB`}</span>
+                      </button>
                     ))}
                   </div>
                 )}
@@ -206,7 +267,7 @@ export function StudentAssignmentPanel({ activityId, inWorkspace = false }: {
             {acceptsText(info) && (
               <div className="space-y-2">
                 <label htmlFor="submission-text" className="text-sm font-medium">Text response</label>
-                <Textarea id="submission-text" value={submissionText} onChange={(event) => setSubmissionText(event.target.value)} disabled={!canSubmit || submitting} placeholder="Write your response here..." />
+                <Textarea id="submission-text" value={submissionText} onChange={(event) => setDraftText(event.target.value)} disabled={!canSubmit || submitting} placeholder="Write your response here..." />
                 <p className="text-xs text-muted-foreground">
                   {submissionText.length} characters{info.minTextLength !== null ? ` · minimum ${info.minTextLength}` : ""}{info.maxTextLength !== null ? ` · maximum ${info.maxTextLength}` : ""}
                 </p>
@@ -221,8 +282,8 @@ export function StudentAssignmentPanel({ activityId, inWorkspace = false }: {
             )}
 
             {submitError && <p className="text-sm text-destructive">{submitError}</p>}
-            {!alreadySubmitted && (!inWorkspace || acceptsText(info)) && (
-              <Button onClick={() => void handleSubmit()} disabled={!canSend || submitting || uploading} className="gap-2">
+            {!alreadySubmitted && (
+              <Button onClick={() => void handleSubmit()} disabled={!canSubmit || submitting || uploading} className="gap-2">
                 <SendIcon className="size-4" />
                 {submitting ? "Submitting..." : "Submit assignment"}
               </Button>

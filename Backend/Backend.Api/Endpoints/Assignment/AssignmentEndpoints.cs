@@ -21,9 +21,7 @@ public static class AssignmentEndpoints
         assignment.MapPost("{moduleId}", HandleCreate).RequireAuthorization("IsInstructor");
         assignment.MapPut("{activityId}", HandleUpdate).RequireAuthorization("IsInstructor");
 
-        assignment.MapPost("{activityId}/upload", HandleUpload)
-            .RequireAuthorization("IsStudent")
-            .DisableAntiforgery();
+        assignment.MapPost("{activityId}/upload", HandleUpload).RequireAuthorization("IsStudent");
         assignment.MapPost("{activityId}/submit", HandleSubmit).RequireAuthorization("IsStudent");
         assignment.MapDelete("{activityId}/submit", HandleRemoveSelfSubmit).RequireAuthorization("IsStudent");
 
@@ -125,17 +123,16 @@ public static class AssignmentEndpoints
         if (decoded.Count != 1)
             return TypedResults.BadRequest("");
 
-        var validationResult = await submissionService.ValidateFileAsync(decoded[0], file, ct);
-        if (!validationResult.IsSuccess)
-            return validationResult.Error!.Code == "notfound"
-                ? TypedResults.NotFound()
-                : TypedResults.BadRequest($"ValidationError: {validationResult.Error.Type}: {validationResult.Error.Message}");
+        var result = await submissionService.UploadFileAsync(decoded[0], file, ct);
+        if (result.IsSuccess)
+            return TypedResults.Ok(result.Value);
 
-        var result = await submissionService.UploadFileAsync(validationResult.Value!, file, ct);
-        if (!result.IsSuccess)
-            return TypedResults.InternalServerError(result.Error!.Code);
-
-        return TypedResults.Ok(result.Value);
+        return result.Error!.Code switch
+        {
+            "notfound" => TypedResults.NotFound(),
+            "validation" => TypedResults.BadRequest(result.Error.Message),
+            _ => TypedResults.InternalServerError("The attachment could not be saved. Please try again.")
+        };
     }
 
     private static async

@@ -16,13 +16,14 @@ public static class FileEndpoints
             string fileId,
             SqidsEncoder<long> sqidsEncoder,
             IFileService fileService,
+            HttpContext context,
             CancellationToken ct)
     {
         var decoded = sqidsEncoder.Decode(fileId);
         if (decoded.Count != 1)
             return TypedResults.BadRequest();
 
-        var result = await fileService.GetFileAsync(decoded[0], ct);
+        var result = await fileService.GetFileAsync(decoded[0], context, ct);
         if (result is null)
             return TypedResults.NotFound();
 

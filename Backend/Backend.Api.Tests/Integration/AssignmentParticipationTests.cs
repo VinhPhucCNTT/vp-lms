@@ -322,11 +322,14 @@ public sealed class AssignmentParticipationTests(WorkspaceApiFactory api)
         await AssertListEmptyAsync(student);
         await AssertGetStatusAsync(student, url, HttpStatusCode.NotFound);
         await AssertGetStatusAsync(student, OwnUrl(url), HttpStatusCode.NotFound);
-        using var submit = await SubmitAsync(student, url, "My answer", await GetAntiforgeryTokenAsync(student));
+        var token = await GetAntiforgeryTokenAsync(student);
+        using var submit = await SubmitAsync(student, url, "My answer", token);
         Assert.Equal(HttpStatusCode.NotFound, submit.StatusCode);
         using var form = new MultipartFormDataContent();
         form.Add(new StringContent("example"), "file", "work.txt");
-        using var upload = await student.PostAsync(url + "/upload", form);
+        using var request = new HttpRequestMessage(HttpMethod.Post, url + "/upload") { Content = form };
+        request.Headers.Add("X-CSRF-TOKEN", token);
+        using var upload = await student.SendAsync(request);
         Assert.Equal(HttpStatusCode.NotFound, upload.StatusCode);
         using var delete = await student.DeleteAsync(url + "/submit");
         Assert.Equal(HttpStatusCode.BadRequest, delete.StatusCode);
