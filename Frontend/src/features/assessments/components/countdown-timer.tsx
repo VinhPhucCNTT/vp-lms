@@ -2,19 +2,36 @@ import * as React from "react";
 import { ClockIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-interface CountdownTimerProps {
+type CountdownTimerProps = ({
   startTime: string;
   durationMinutes: number;
+  expiresAt?: never;
+  serverNow?: never;
+  receivedAt?: never;
+} | {
+  startTime?: never;
+  durationMinutes?: never;
+  expiresAt: string;
+  serverNow: string;
+  receivedAt: number;
+}) & {
   onExpire?: () => void;
   className?: string;
 }
 
-export function CountdownTimer({ startTime, durationMinutes, onExpire, className }: CountdownTimerProps) {
-  const [remaining, setRemaining] = React.useState(() => calculateRemaining(startTime, durationMinutes));
+export function CountdownTimer({ startTime, durationMinutes, expiresAt, serverNow, receivedAt, onExpire, className }: CountdownTimerProps) {
+  const deadline = React.useMemo(() => {
+    const remainingMs = expiresAt && serverNow
+      ? Date.parse(expiresAt) - Date.parse(serverNow)
+      : Date.parse(startTime ?? "") + (durationMinutes ?? 0) * 60_000 - Date.now();
+    return (receivedAt ?? performance.now()) + remainingMs;
+  }, [startTime, durationMinutes, expiresAt, serverNow, receivedAt]);
+  const calculateRemaining = React.useCallback(() => Math.max(0, Math.ceil((deadline - performance.now()) / 1000)), [deadline]);
+  const [remaining, setRemaining] = React.useState(calculateRemaining);
 
   React.useEffect(() => {
     const interval = setInterval(() => {
-      const r = calculateRemaining(startTime, durationMinutes);
+      const r = calculateRemaining();
       setRemaining(r);
       if (r <= 0) {
         clearInterval(interval);
@@ -22,7 +39,7 @@ export function CountdownTimer({ startTime, durationMinutes, onExpire, className
       }
     }, 1000);
     return () => clearInterval(interval);
-  }, [startTime, durationMinutes, onExpire]);
+  }, [calculateRemaining, onExpire]);
 
   const minutes = Math.floor(remaining / 60);
   const seconds = remaining % 60;
@@ -47,11 +64,4 @@ export function CountdownTimer({ startTime, durationMinutes, onExpire, className
       </span>
     </div>
   );
-}
-
-function calculateRemaining(startTime: string, durationMinutes: number): number {
-  const start = new Date(startTime).getTime();
-  const end = start + durationMinutes * 60 * 1000;
-  const now = Date.now();
-  return Math.max(0, Math.floor((end - now) / 1000));
 }

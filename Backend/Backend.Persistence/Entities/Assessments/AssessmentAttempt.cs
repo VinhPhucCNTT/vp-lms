@@ -12,6 +12,7 @@ public class AssessmentAttempt : BaseEntity, ISoftDeletable
     public int AttemptNumber { get; set; }
 
     public DateTime StartedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? ExpiresAt { get; set; }
     public DateTime? SubmittedAt { get; set; }
 
     public AssessmentAttemptStatus Status { get; set; }

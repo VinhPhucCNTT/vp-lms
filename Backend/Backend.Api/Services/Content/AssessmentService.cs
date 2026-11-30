@@ -1,9 +1,12 @@
 using AutoMapper;
+using Backend.Api.Core.Authorization;
 using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
+using Backend.Api.Services.Assessments;
 using Backend.Api.Services.Common;
 using Backend.Api.Services.Courses;
 using Backend.Persistence.Data;
+using Backend.Persistence.Entities.Assessments;
 using Backend.Persistence.Entities.Content;
 using Backend.Persistence.Entities.Courses;
 using Microsoft.EntityFrameworkCore;
@@ -34,7 +37,8 @@ public class AssessmentService(
     IDbContextFactory<AppDbContext> dbFactory,
     IMapper mapper,
     CurrentUserService currentUserService,
-    SqidsEncoder<long> sqidsEncoder) : IAssessmentService
+    SqidsEncoder<long> sqidsEncoder,
+    IQuestionSelectionService selection) : IAssessmentService
 {
     private readonly IDbContextFactory<AppDbContext> _dbFactory = dbFactory;
     private readonly IMapper _mapper = mapper;
@@ -53,34 +57,30 @@ public class AssessmentService(
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var userId = _currentUserService.UserId;
-        var assessment = await db.Assessments
+        var assessment = await StudentAssessmentAccess.Query(db, userId)
             .AsNoTracking()
             .Where(a => a.ActivityId == activityId)
-            .Where(a => a.Activity.IsPublished)
-            .Where(a => db.Enrollments.Any(e =>
-                e.CourseId == a.Activity.Module.CourseId &&
-                e.UserId == userId))
             .Include(a => a.Activity)
             .FirstOrDefaultAsync(ct);
 
-        return assessment is null
-            ? null
-            : new AssessmentResponse(
-                _mapper.Map<ActivityDetailResponse>(assessment.Activity),
-                ToInfo(assessment));
+        if (assessment is null)
+            return null;
+        var attempts = await OwnAttempts(db, assessment.Id, userId).ToListAsync(ct);
+        var latest = attempts.FirstOrDefault();
+        var unavailable = await GetUnavailableReasonAsync(db, assessment, latest, ct);
+        return new AssessmentResponse(_mapper.Map<ActivityDetailResponse>(assessment.Activity) with
+            { Id = _sqidsEncoder.Encode(assessment.ActivityId) }, ToInfo(assessment), attempts.Count,
+            latest?.Status.ToString(), latest is null ? null : _sqidsEncoder.Encode(latest.Id), unavailable);
     }
 
     public async Task<List<AssessmentListResponse>> QueryAsync(CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var userId = _currentUserService.UserId;
-        var assessments = await db.Assessments
+        var assessments = await StudentAssessmentAccess.Query(db, userId)
             .AsNoTracking()
-            .Where(a => a.Activity.IsPublished)
-            .Where(a => db.Enrollments.Any(e =>
-                e.CourseId == a.Activity.Module.CourseId &&
-                e.UserId == userId))
             .Include(x => x.Activity)
+            .OrderBy(a => a.ActivityId)
             .ToListAsync(ct);
 
         var result = new List<AssessmentListResponse>(assessments.Count);
@@ -88,36 +88,49 @@ public class AssessmentService(
         {
             var questionCount = await db.AssessmentQuestions
                 .CountAsync(x => x.AssessmentId == assessment.Id, ct);
-            var attempts = await db.AssessmentAttempts
-                .Where(x => x.AssessmentId == assessment.Id && x.StudentId == userId)
-                .ToListAsync(ct);
-            var bestScore = attempts
-                .Where(x => x.TotalScore.HasValue)
-                .Select(x => x.TotalScore)
-                .Max();
-            var bestMaxScore = await db.AssessmentQuestions
-                .Where(x => x.AssessmentId == assessment.Id)
-                .SumAsync(x => x.Points, ct);
-
-            var latestAttempt = attempts
-                .OrderByDescending(x => x.AttemptNumber)
-                .FirstOrDefault();
+            var attempts = await OwnAttempts(db, assessment.Id, userId).ToListAsync(ct);
+            var best = assessment.ShowResults ? attempts
+                .Where(a => a.Status != AssessmentAttemptStatus.InProgress && a.TotalScore.HasValue)
+                .OrderByDescending(a => a.TotalScore).FirstOrDefault() : null;
+            decimal? bestMaxScore = best is null ? null : await db.AttemptQuestions
+                .Where(q => q.AttemptId == best.Id).SumAsync(q => q.Points, ct);
+            var latestAttempt = attempts.FirstOrDefault();
 
             result.Add(new AssessmentListResponse(
                 _mapper.Map<ActivityResponse>(assessment.Activity),
                 ToInfo(assessment),
                 questionCount,
                 attempts.Count,
-                bestScore,
+                best?.TotalScore,
                 bestMaxScore,
-                attempts
-                    .OrderByDescending(x => x.AttemptNumber)
-                    .Select(x => (string?)x.Status.ToString())
-                    .FirstOrDefault(),
-                latestAttempt is null ? null : _sqidsEncoder.Encode(latestAttempt.Id)));
+                latestAttempt?.Status.ToString(),
+                latestAttempt is null ? null : _sqidsEncoder.Encode(latestAttempt.Id),
+                await GetUnavailableReasonAsync(db, assessment, latestAttempt, ct)));
         }
 
         return result;
+    }
+
+    private static IQueryable<AssessmentAttempt> OwnAttempts(AppDbContext db, long assessmentId, long studentId) =>
+        db.AssessmentAttempts.AsNoTracking()
+            .Where(a => a.AssessmentId == assessmentId && a.StudentId == studentId)
+            .OrderByDescending(a => a.AttemptNumber);
+
+    private async Task<string?> GetUnavailableReasonAsync(AppDbContext db, Assessment assessment,
+        AssessmentAttempt? latest, CancellationToken ct)
+    {
+        if (AssessmentAttemptService.RequiresPassword(assessment))
+            return "This assessment requires a password.";
+        if (latest?.Status == AssessmentAttemptStatus.InProgress)
+        {
+            var active = await db.AssessmentAttempts.AsNoTracking()
+                .Include(a => a.Questions).ThenInclude(q => q.AssessmentQuestion)
+                .SingleOrDefaultAsync(a => a.Id == latest.Id, ct);
+            return active is not null && AssessmentAttemptService.CanParticipate(active)
+                ? null : "This attempt is unavailable in the single-choice flow.";
+        }
+        var questions = await selection.SelectForAttemptAsync(db, assessment.Id, ct);
+        return questions.Error?.Message;
     }
 
     private static AssessmentInfo ToInfo(Assessment assessment) => new(

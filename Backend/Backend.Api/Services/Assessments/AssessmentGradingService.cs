@@ -1,86 +1,41 @@
 using Backend.Api.Core.Common;
 using Backend.Api.Services.Assessments.Graders;
-using Backend.Persistence.Data;
-using Microsoft.EntityFrameworkCore;
+using Backend.Persistence.Entities.Assessments;
 
 namespace Backend.Api.Services.Assessments;
 
 public interface IAssessmentGradingService
 {
-    public Task<Result> GradeAsync(
-            long attemptId,
-            CancellationToken ct = default);
+    Result Grade(AssessmentAttempt attempt, DateTime now);
 }
 
-public sealed class AssessmentGradingService(
-    IDbContextFactory<AppDbContext> dbFactory,
-    IEnumerable<IQuestionGrader> graders) : IAssessmentGradingService
+public sealed class AssessmentGradingService(IEnumerable<IQuestionGrader> graders) : IAssessmentGradingService
 {
-    private readonly IDbContextFactory<AppDbContext> _dbFactory = dbFactory;
-
-    public async Task<Result> GradeAsync(
-            long attemptId,
-            CancellationToken ct = default)
+    public Result Grade(AssessmentAttempt attempt, DateTime now)
     {
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
-
-        var attempt = await db.AssessmentAttempts
-            .Include(x => x.Questions)
-                .ThenInclude(x => x.AssessmentQuestion)
-            .Include(x => x.Questions)
-                .ThenInclude(x => x.Answer)
-            .FirstOrDefaultAsync(
-                x => x.Id == attemptId,
-                ct);
-
-        if (attempt is null)
-        {
-            return Result.Failure(
-                new Error(
-                    "attempt.not_found",
-                    "Assessment attempt was not found."));
-        }
         decimal total = 0;
-
-        foreach (var attemptQuestion in attempt.Questions)
+        foreach (var question in attempt.Questions)
         {
-            var grader = graders.FirstOrDefault(
-                x => x.Type == attemptQuestion.AssessmentQuestion.QuestionType);
-
+            var grader = graders.FirstOrDefault(g => g.Type == question.AssessmentQuestion.QuestionType);
             if (grader is null)
-            {
-                return Result.Failure(
-                    new Error(
-                        "grading.unsupported_type",
-                        $"No grader exists for {attemptQuestion.AssessmentQuestion.QuestionType}."));
-            }
+                return Result.Failure(new Error("grading.unsupported_type", "This question cannot be graded."));
 
-            var result = grader.Grade(
-                attemptQuestion.AssessmentQuestion,
-                attemptQuestion.Answer);
-
+            var result = grader.Grade(question.AssessmentQuestion, question.Answer);
             if (!result.IsSuccess)
                 return Result.Failure(result.Error!);
 
-            var grade = result.Value!;
-
-            if (attemptQuestion.Answer is not null)
+            // Single choice awards the points captured for the attempt, even if the source value changed.
+            var earned = result.Value!.IsCorrect == true ? question.Points : 0;
+            if (question.Answer is { } answer)
             {
-                attemptQuestion.Answer.EarnedPoints =
-                    grade.EarnedPoints;
-
-                attemptQuestion.Answer.IsCorrect =
-                    grade.IsCorrect;
-
-                attemptQuestion.Answer.GradedAt = DateTime.UtcNow;
+                answer.EarnedPoints = earned;
+                answer.IsCorrect = result.Value.IsCorrect;
+                answer.GradedAt = now;
             }
-
-            total += grade.EarnedPoints;
+            total += earned;
         }
 
         attempt.TotalScore = total;
-
-        await db.SaveChangesAsync(ct);
         return Result.Success();
     }
 }

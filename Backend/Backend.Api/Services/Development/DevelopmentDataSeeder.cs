@@ -742,7 +742,9 @@ public static class DevelopmentDataSeeder
         ("Attach a Program Note", ActivityType.Assignment),
         ("Submit Program Output", ActivityType.Assignment),
         ("Combine Code and Notes", ActivityType.Assignment),
-        ("Share a Run Log", ActivityType.Assignment)
+        ("Share a Run Log", ActivityType.Assignment),
+        ("Quick Programming Check", ActivityType.Assessment),
+        ("Programming Check with Hidden Results", ActivityType.Assessment)
         };
 
         for (int i = 0; i < moduleData.Length; i++)
@@ -812,10 +814,63 @@ public static class DevelopmentDataSeeder
 
             await db.SaveChangesAsync();
             if (i == 0)
+            {
                 await EnsureProgrammingFixturesAsync(db, existingActivities, now);
+                await EnsureAssessmentFixturesAsync(db, existingActivities, now);
+            }
         }
         await db.SaveChangesAsync();
     }
+
+    private static async Task EnsureAssessmentFixturesAsync(AppDbContext db, List<CourseActivity> activities, DateTime now)
+    {
+        var greeting = Choice("What does Console.WriteLine(\"Hello\") display?", 2, "Hello", "WriteLine", "Nothing");
+        var addition = Choice("What is the value of 2 + 3?", 3, "5", "23", "6");
+        var loop = Choice("What does a loop let a program do?", 5, "Repeat instructions", "Rename a file", "Open a new window");
+        (string Title, string Description, int Minutes, bool ShowResults, AssessmentQuestion[] Questions)[] fixtures =
+        [
+            ("Programming Fundamentals Quiz", "A timed check on output, expressions, and loops.", 10, true, [greeting, addition, loop]),
+            ("Quick Programming Check", "A one-minute assessment for checking deadline behavior.", 1, true,
+                [Choice("Which value represents true in C#?", 2, "true", "\"true\"", "false")]),
+            ("Programming Check with Hidden Results", "Submit to see completion status. Scores are hidden.", 10, false,
+                [Choice("Which operation adds two numbers in C#?", 3, "+", "-", "*")])
+        ];
+
+        foreach (var fixture in fixtures)
+        {
+            var activity = activities.FirstOrDefault(a => !a.IsDeleted && a.Type == ActivityType.Assessment && a.Title == fixture.Title);
+            if (activity is null || await db.Assessments.IgnoreQueryFilters().AnyAsync(a => a.ActivityId == activity.Id))
+                continue;
+
+            var assessment = new Assessment
+            {
+                ActivityId = activity.Id,
+                Description = fixture.Description,
+                TimeLimitMinutes = fixture.Minutes,
+                MaxAttempts = 1,
+                AvailableFrom = now.AddDays(-1),
+                AvailableUntil = now.AddMonths(6),
+                ShowResults = fixture.ShowResults
+            };
+            for (var i = 0; i < fixture.Questions.Length; i++)
+            {
+                fixture.Questions[i].OrderIndex = i;
+                assessment.Questions.Add(fixture.Questions[i]);
+            }
+            db.Assessments.Add(assessment);
+        }
+    }
+
+    private static AssessmentQuestion Choice(string prompt, decimal points, params string[] choices) => new()
+    {
+        QuestionType = QuestionType.MultipleChoice,
+        Text = prompt,
+        Points = points,
+        QuestionData = JsonSerializer.SerializeToDocument(new
+        {
+            options = choices.Select((text, i) => new { id = $"option-{i + 1}", text, isCorrect = i == 0 })
+        })
+    };
 
     private static async Task EnsureStudentEnrollmentAsync(AppDbContext db, long courseId, long studentId)
     {

@@ -1,13 +1,14 @@
 using Backend.Api.Core.Authorization;
+using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
 using Backend.Api.Services.Assessments;
 using Backend.Api.Services.Content;
 using Backend.Api.Services.Courses;
 using Backend.Persistence.Entities.Assessments;
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Sqids;
-using System.Text.Json;
 
 namespace Backend.Api.Endpoints.Assessment;
 
@@ -27,7 +28,7 @@ public static class AssessmentEndpoints
 
         assessment.MapPost(
             "{activityId}/start",
-            HandleStart).RequireAuthorization("IsStudent");
+            HandleStart).RequireAuthorization("IsStudent").AddEndpointFilter(ValidateAntiforgeryAsync);
 
         assessment.MapGet(
             "{activityId}/attempt/{attemptId}",
@@ -35,11 +36,11 @@ public static class AssessmentEndpoints
 
         assessment.MapPost(
             "{activityId}/attempt/{attemptId}/question/{attemptQuestionId}/answer",
-            HandleSaveAnswer).RequireAuthorization("IsStudent");
+            HandleSaveAnswer).RequireAuthorization("IsStudent").AddEndpointFilter(ValidateAntiforgeryAsync);
 
         assessment.MapPost(
             "{activityId}/attempt/{attemptId}/submit",
-            HandleSubmit).RequireAuthorization("IsStudent");
+            HandleSubmit).RequireAuthorization("IsStudent").AddEndpointFilter(ValidateAntiforgeryAsync);
 
         assessment.MapPost("{moduleId}", HandleCreate);
 
@@ -70,187 +71,101 @@ public static class AssessmentEndpoints
         return TypedResults.Ok(await assessmentService.QueryAsync(ct));
     }
 
-    private static async Task<IResult> HandleStart(
-        string activityId,
-        SqidsEncoder<long> sqidsEncoder,
-        IAssessmentService assessmentService,
-        IAssessmentAttemptService attemptService,
-        CancellationToken ct)
+    private static async ValueTask<object?> ValidateAntiforgeryAsync(EndpointFilterInvocationContext context,
+        EndpointFilterDelegate next)
     {
-        var decoded = sqidsEncoder.Decode(activityId);
-        if (decoded.Count != 1)
-            return TypedResults.BadRequest();
-
-        var assessment = await assessmentService.GetAsync(decoded[0], ct);
-        if (assessment is null)
-            return TypedResults.NotFound("Assessment not found.");
-
-        var result = await attemptService.StartAsync(assessment.Id, ct);
-        if (result.IsSuccess)
+        var antiforgery = context.HttpContext.RequestServices.GetRequiredService<IAntiforgery>();
+        try
         {
-            var attempt = result.Value!;
-            return TypedResults.Ok(new AssessmentAttemptResponse(
-                sqidsEncoder.Encode(attempt.Id),
-                attempt.StartedAt,
-                attempt.SubmittedAt,
-                attempt.TotalScore,
-                null,
-                attempt.AttemptNumber));
+            await antiforgery.ValidateRequestAsync(context.HttpContext);
         }
-
-        var error = result.Error!;
-        return error.Code == "assessment.not_enrolled"
-            ? TypedResults.Forbid()
-            : error.Code == "assessment.not_found"
-                ? TypedResults.NotFound("Assessment not found.")
-                : TypedResults.BadRequest(error);
-    }
-
-    private static async Task<IResult> HandleGetAttempt(
-        string activityId,
-        string attemptId,
-        SqidsEncoder<long> sqidsEncoder,
-        IAssessmentService assessmentService,
-        IAssessmentAttemptService attemptService,
-        CancellationToken ct)
-    {
-        var activityDecoded = sqidsEncoder.Decode(activityId);
-        var attemptDecoded = sqidsEncoder.Decode(attemptId);
-        if (activityDecoded.Count != 1 || attemptDecoded.Count != 1)
-            return TypedResults.BadRequest();
-
-        var assessment = await assessmentService.GetAsync(activityDecoded[0], ct);
-        if (assessment is null)
-            return TypedResults.NotFound("Assessment not found.");
-
-        var result = await attemptService.GetAsync(attemptDecoded[0], ct);
-        if (!result.IsSuccess || result.Value!.AssessmentId != assessment.Id)
-            return TypedResults.NotFound("Assessment attempt not found.");
-
-        return TypedResults.Ok(ToDetailResponse(result.Value, sqidsEncoder));
-    }
-
-    private static async Task<IResult> HandleSaveAnswer(
-        string activityId,
-        string attemptId,
-        string attemptQuestionId,
-        SaveAttemptAnswerRequest request,
-        SqidsEncoder<long> sqidsEncoder,
-        IAssessmentService assessmentService,
-        IAssessmentAttemptService attemptService,
-        CancellationToken ct)
-    {
-        var rDecoded = sqidsEncoder.Decode(activityId);
-        var aDecoded = sqidsEncoder.Decode(attemptId);
-        var aqDecoded = sqidsEncoder.Decode(attemptQuestionId);
-        if (rDecoded.Count != 1 ||
-            aDecoded.Count != 1 ||
-            aqDecoded.Count != 1)
+        catch (AntiforgeryValidationException)
         {
-            return TypedResults.BadRequest();
+            return TypedResults.BadRequest(new Error("antiforgery.invalid", "Antiforgery validation failed."));
         }
-
-        var assessment = await assessmentService.GetAsync(rDecoded[0], ct);
-        if (assessment is null)
-            return TypedResults.NotFound("Assessment not found.");
-
-        var result = await attemptService.SaveAnswerAsync(
-            assessment.Id,
-            aDecoded[0],
-            aqDecoded[0],
-            request.AnswerData,
-            ct);
-
-        return result.IsSuccess
-            ? TypedResults.NoContent()
-            : result.Error!.Code == "attempt_question.not_found"
-                ? TypedResults.NotFound("Assessment question not found.")
-                : TypedResults.BadRequest(result.Error);
+        return await next(context);
     }
 
-    private static async Task<IResult> HandleSubmit(
-        string activityId,
-        string attemptId,
-        SqidsEncoder<long> sqidsEncoder,
-        IAssessmentService assessmentService,
-        IAssessmentAttemptService attemptService,
-        CancellationToken ct)
+    private static async Task<IResult> HandleStart(string activityId, SqidsEncoder<long> sqidsEncoder,
+        IAssessmentAttemptService attemptService, CancellationToken ct)
     {
-        var activityDecoded = sqidsEncoder.Decode(activityId);
-        var attemptDecoded = sqidsEncoder.Decode(attemptId);
-        if (activityDecoded.Count != 1 || attemptDecoded.Count != 1)
+        var activity = sqidsEncoder.Decode(activityId);
+        if (activity.Count != 1)
             return TypedResults.BadRequest();
 
-        var assessment = await assessmentService.GetAsync(activityDecoded[0], ct);
-        if (assessment is null)
-            return TypedResults.NotFound("Assessment not found.");
-
-        var result = await attemptService.SubmitAsync(
-            assessment.Id,
-            attemptDecoded[0],
-            ct);
+        var result = await attemptService.StartAsync(activity[0], ct);
         if (!result.IsSuccess)
-        {
-            return result.Error!.Code == "attempt.not_found"
-                ? TypedResults.NotFound("Assessment attempt not found.")
-                : TypedResults.BadRequest(result.Error);
-        }
+            return AttemptError(result.Error!);
 
-        var submitted = await attemptService.GetAsync(attemptDecoded[0], ct);
-        if (!submitted.IsSuccess || submitted.Value!.AssessmentId != assessment.Id)
-            return TypedResults.NotFound("Assessment attempt not found.");
-
-        return TypedResults.Ok(ToDetailResponse(submitted.Value, sqidsEncoder));
+        var attempt = result.Value!;
+        return TypedResults.Ok(new AssessmentAttemptResponse(sqidsEncoder.Encode(attempt.Id), attempt.StartedAt,
+            attempt.SubmittedAt, attempt.ExpiresAt, DateTime.UtcNow, attempt.AttemptNumber, attempt.Status.ToString()));
     }
 
-    private static AssessmentAttemptDetailResponse ToDetailResponse(
-        Backend.Persistence.Entities.Assessments.AssessmentAttempt attempt,
-        SqidsEncoder<long> sqidsEncoder)
+    private static async Task<IResult> HandleGetAttempt(string activityId, string attemptId,
+        SqidsEncoder<long> sqidsEncoder, IAssessmentAttemptService attemptService, CancellationToken ct)
     {
-        var questions = attempt.Questions
-            .OrderBy(x => x.OrderIndex)
-            .Select(x => new AssessmentAttemptQuestionResponse(
-                sqidsEncoder.Encode(x.Id),
-                x.AssessmentQuestion.QuestionType.ToString(),
-                x.AssessmentQuestion.Text,
-                GetPublicQuestionData(x.AssessmentQuestion),
-                x.OrderIndex,
-                x.Points,
-                x.IsFlagged,
-                x.Answer?.AnswerData,
-                x.Answer?.AnsweredAt))
-            .ToList();
+        var activity = sqidsEncoder.Decode(activityId);
+        var attempt = sqidsEncoder.Decode(attemptId);
+        if (activity.Count != 1 || attempt.Count != 1)
+            return TypedResults.BadRequest();
 
-        return new AssessmentAttemptDetailResponse(
-            sqidsEncoder.Encode(attempt.Id),
-            attempt.StartedAt,
-            attempt.SubmittedAt,
-            attempt.TotalScore,
-            attempt.Questions.Sum(x => x.Points),
-            null,
-            attempt.AttemptNumber,
-            attempt.Status.ToString(),
-            questions);
+        var result = await attemptService.GetAsync(activity[0], attempt[0], ct);
+        return result.IsSuccess ? TypedResults.Ok(ToDetailResponse(result.Value!, sqidsEncoder)) : AttemptError(result.Error!);
     }
 
-    private static JsonDocument GetPublicQuestionData(
-        Backend.Persistence.Entities.Assessments.AssessmentQuestion question)
+    private static async Task<IResult> HandleSaveAnswer(string activityId, string attemptId, string attemptQuestionId,
+        SaveAttemptAnswerRequest request, SqidsEncoder<long> sqidsEncoder,
+        IAssessmentAttemptService attemptService, CancellationToken ct)
     {
-        if (question.QuestionType is QuestionType.MultipleChoice or QuestionType.MultipleSelect)
-        {
-            var options = question.QuestionData
-                .Deserialize<MultipleChoiceQuestion>()?.Options
-                .Select(x => new PublicQuestionOption(x.Id, x.Text))
-                .ToArray() ?? [];
+        var activity = sqidsEncoder.Decode(activityId);
+        var attempt = sqidsEncoder.Decode(attemptId);
+        var question = sqidsEncoder.Decode(attemptQuestionId);
+        if (activity.Count != 1 || attempt.Count != 1 || question.Count != 1)
+            return TypedResults.BadRequest();
 
-            return JsonDocument.Parse(JsonSerializer.Serialize(new { options }));
-        }
-
-        // Correct answers and accepted-answer lists must never be sent to a student.
-        return JsonDocument.Parse("{}");
+        var result = await attemptService.SaveAnswerAsync(activity[0], attempt[0], question[0],
+            request.AnswerData, request.ExpectedAnsweredAt, ct);
+        return result.IsSuccess ? TypedResults.Ok(result.Value) : AttemptError(result.Error!);
     }
 
-    private sealed record PublicQuestionOption(string Id, string Text);
+    private static async Task<IResult> HandleSubmit(string activityId, string attemptId,
+        SqidsEncoder<long> sqidsEncoder, IAssessmentAttemptService attemptService, CancellationToken ct)
+    {
+        var activity = sqidsEncoder.Decode(activityId);
+        var attempt = sqidsEncoder.Decode(attemptId);
+        if (activity.Count != 1 || attempt.Count != 1)
+            return TypedResults.BadRequest();
+
+        var result = await attemptService.SubmitAsync(activity[0], attempt[0], ct);
+        return result.IsSuccess ? TypedResults.Ok(ToDetailResponse(result.Value!, sqidsEncoder)) : AttemptError(result.Error!);
+    }
+
+    private static IResult AttemptError(Error error) => error.Code switch
+    {
+        "notfound" => TypedResults.NotFound(error.Message),
+        "answer.conflict" => TypedResults.Conflict(error),
+        _ => TypedResults.BadRequest(error)
+    };
+
+    private static AssessmentAttemptDetailResponse ToDetailResponse(AssessmentAttempt attempt, SqidsEncoder<long> sqids)
+    {
+        var active = attempt.Status == AssessmentAttemptStatus.InProgress;
+        var questions = active ? attempt.Questions.OrderBy(q => q.OrderIndex).Select(q =>
+        {
+            var content = SingleChoiceContract.ReadQuestion(q.AssessmentQuestion.QuestionData)!;
+            var answer = SingleChoiceContract.ReadAnswer(q.Answer?.AnswerData, content);
+            return new AssessmentAttemptQuestionResponse(sqids.Encode(q.Id), q.AssessmentQuestion.QuestionType.ToString(),
+                q.AssessmentQuestion.Text, SingleChoiceContract.PublicData(content), q.OrderIndex, q.Points,
+                answer is null ? null : new SingleChoiceAnswer(answer), q.Answer?.AnsweredAt);
+        }).ToArray() : [];
+
+        var result = !active && attempt.Assessment.ShowResults && attempt.TotalScore is not null
+            ? AssessmentAggregateResult.From(attempt)
+            : null;
+        return new AssessmentAttemptDetailResponse(sqids.Encode(attempt.Id), attempt.StartedAt, attempt.SubmittedAt,
+            attempt.ExpiresAt, DateTime.UtcNow, attempt.AttemptNumber, attempt.Status.ToString(), questions, result);
+    }
 
     private static async
         Task<Results<Ok<AssessmentResponse>, BadRequest, NotFound<string>>>

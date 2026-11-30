@@ -1,339 +1,183 @@
 import * as React from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import {
-  AlertCircleIcon,
-  ArrowLeftIcon,
-  CheckCircle2Icon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  ClockIcon,
-  FlagIcon,
-  SendIcon,
-} from "lucide-react";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { ChevronLeftIcon, ChevronRightIcon, SendIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Separator } from "@/components/ui/separator";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { LoadingState, ErrorState } from "@/shared/components/api-states";
-import {
-  assessmentApi,
-  type AssessmentAttemptDetailDto,
-  type AssessmentDetailDto,
-} from "@/features/assessments/assessment-api";
+import { EmptyState, ErrorState, LoadingState } from "@/shared/components/api-states";
+import { useApi } from "@/lib/use-api";
+import { ApiError } from "@/lib/api-client";
+import { assessmentApi } from "../assessment-api";
+import { assessmentBack } from "../assessment-navigation";
 import { QuestionAnswerRenderer } from "../components/question-answer-renderer";
-import { QuestionNavigator, type NavigatorQuestionState } from "../components/question-navigator";
+import { QuestionNavigator } from "../components/question-navigator";
 import { CountdownTimer } from "../components/countdown-timer";
-import { cn } from "@/lib/utils";
-import type { Question } from "@/types";
-
-function answerPayload(question: Question, value: string | string[]): Record<string, unknown> {
-  switch (question.type) {
-    case "true-false":
-      return { value: value === "true" };
-    case "multiple-choice":
-      return { selectedOptionId: value };
-    case "multiple-select":
-      return { selectedOptionIds: Array.isArray(value) ? value : [] };
-    default:
-      return { value };
-  }
-}
 
 export function AssessmentAttemptWorkspace() {
-  const { assessmentId, attemptId } = useParams<{ assessmentId: string; attemptId: string }>();
+  const { activityId, attemptId } = useParams<{ activityId: string; attemptId: string }>();
+  return <AssessmentAttempt key={`${activityId}:${attemptId}`} activityId={activityId ?? ""} attemptId={attemptId ?? ""} />;
+}
+
+function AssessmentAttempt({ activityId, attemptId }: { activityId: string; attemptId: string }) {
   const navigate = useNavigate();
-  const assessmentState = useApi<AssessmentDetailDto>(
-    () => assessmentApi.getAssessmentDetail(assessmentId ?? ""),
-    [assessmentId],
-  );
-  const attemptState = useApi<AssessmentAttemptDetailDto>(
-    () => assessmentApi.getAttempt(assessmentId ?? "", attemptId ?? ""),
-    [assessmentId, attemptId],
-  );
-
-  const [currentIndex, setCurrentIndex] = React.useState(0);
-  const [answers, setAnswers] = React.useState<Record<string, string | string[]>>({});
-  const [flags, setFlags] = React.useState<Set<string>>(new Set());
-  const [savingQuestionId, setSavingQuestionId] = React.useState<string | null>(null);
-  const [saveError, setSaveError] = React.useState<string | null>(null);
+  const location = useLocation();
+  const back = assessmentBack(location.state);
+  const resultUrl = `/student/assessments/${activityId}/results/${attemptId}`;
+  const overview = useApi(() => assessmentApi.getAssessmentDetail(activityId));
+  const attemptState = useApi(async () => {
+    try {
+      const response = await assessmentApi.getAttempt(activityId, attemptId);
+      return { ...response, receivedAt: performance.now() };
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
+  });
+  const attempt = attemptState.data;
+  const reloadAttempt = attemptState.reload;
+  const [questionIndex, setQuestionIndex] = React.useState(0);
+  const [savedAnswers, setSavedAnswers] = React.useState<Record<string, { selectedOptionId: string; answeredAt: string }>>({});
+  const [saving, setSaving] = React.useState(false);
+  const [saveFailure, setSaveFailure] = React.useState<{ id: string; option: string; message: string; conflict: boolean } | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
-  const [autoSubmitting, setAutoSubmitting] = React.useState(false);
-  const [timeExpired, setTimeExpired] = React.useState(false);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
-  const initializedAttempt = React.useRef<string | null>(null);
-  const attemptIsEditable = (() => {
-    const status = attemptState.data?.status.toLowerCase();
-    return status === "inprogress" || status === "in-progress";
-  })();
-
-  const questions = React.useMemo(
-    () => attemptState.data?.questions.map(assessmentApi.mapAttemptQuestion) ?? [],
-    [attemptState.data],
-  );
+  const [checkingDeadline, setCheckingDeadline] = React.useState(false);
+  const processing = React.useRef(false);
+  const mounted = React.useRef(false);
 
   React.useEffect(() => {
-    const attempt = attemptState.data;
-    if (!attempt || initializedAttempt.current === attempt.assessmentAttemptSqid) return;
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  React.useEffect(() => {
+    if (!attemptState.loading && !attemptState.error && attempt && attempt.status !== "InProgress")
+      navigate(resultUrl, { replace: true, state: location.state });
+  }, [attempt, attemptState.loading, attemptState.error, navigate, resultUrl, location.state]);
+  React.useEffect(() => {
+    if (attempt && !attemptState.loading) setCheckingDeadline(false);
+  }, [attempt, attemptState.loading]);
 
-    const restoredAnswers: Record<string, string | string[]> = {};
-    const restoredFlags = new Set<string>();
-    attempt.questions.forEach((dto) => {
-      const value = assessmentApi.mapAttemptAnswer(dto);
-      if (value !== undefined) restoredAnswers[dto.attemptQuestionSqid] = value;
-      if (dto.isFlagged) restoredFlags.add(dto.attemptQuestionSqid);
-    });
+  const checkDeadline = React.useCallback(() => {
+    setCheckingDeadline(true);
+    reloadAttempt();
+  }, [reloadAttempt]);
 
-    setAnswers(restoredAnswers);
-    setFlags(restoredFlags);
-    initializedAttempt.current = attempt.assessmentAttemptSqid;
-  }, [attemptState.data]);
+  const save = async (id: string, option: string) => {
+    if (processing.current || checkingDeadline) return;
+    processing.current = true;
+    setSaving(true);
+    setSaveFailure(null);
+    try {
+      const expected = savedAnswers[id]?.answeredAt ?? attempt?.questions.find(q => q.attemptQuestionSqid === id)?.answeredAt ?? null;
+      const saved = await assessmentApi.saveAttemptAnswer(activityId, attemptId, id, option, expected);
+      setSavedAnswers((answers) => ({ ...answers, [id]: saved }));
+    } catch (error) {
+      const code = error instanceof ApiError && typeof error.body === "object" && error.body && "code" in error.body
+        ? error.body.code : null;
+      if (code === "attempt.expired" || code === "attempt.not_active") checkDeadline();
+      else setSaveFailure({ id, option, conflict: code === "answer.conflict",
+        message: error instanceof Error ? error.message : "Unable to save the answer." });
+    } finally {
+      processing.current = false;
+      setSaving(false);
+    }
+  };
 
-  const handleSubmit = React.useCallback(async (automatic = false) => {
-    if (!assessmentId || !attemptId || (!attemptIsEditable && !automatic)) return;
-
+  const submit = async () => {
+    if (processing.current || saveFailure || checkingDeadline) return;
+    processing.current = true;
     setSubmitting(true);
-    setAutoSubmitting(automatic);
     setSubmitError(null);
     try {
-      await assessmentApi.submitAttempt(assessmentId, attemptId);
-      navigate(`/student/assessments/${assessmentId}/results/${attemptId}`);
+      await assessmentApi.submitAttempt(activityId, attemptId);
+      if (mounted.current) navigate(resultUrl, { replace: true, state: location.state });
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : "Unable to submit this assessment.");
+      setSubmitError(error instanceof Error ? error.message : "Unable to submit the assessment.");
     } finally {
+      processing.current = false;
       setSubmitting(false);
-      setAutoSubmitting(false);
     }
-  }, [assessmentId, attemptId, attemptIsEditable, navigate]);
-
-  const handleExpire = React.useCallback(() => {
-    setTimeExpired(true);
-    void handleSubmit(true);
-  }, [handleSubmit]);
-
-  if (assessmentState.loading || attemptState.loading) {
-    return <LoadingState label="Loading assessment attempt..." />;
-  }
-  if (assessmentState.error) {
-    return <ErrorState message={assessmentState.error} onRetry={assessmentState.reload} />;
-  }
-  if (attemptState.error) {
-    return <ErrorState message={attemptState.error} onRetry={attemptState.reload} />;
-  }
-  if (!assessmentState.data || !attemptState.data) {
-    return <ErrorState message="Assessment attempt is unavailable." onRetry={attemptState.reload} />;
-  }
-  if (questions.length === 0) {
-    return (
-      <div className="flex items-center justify-center h-[60vh]">
-        <div className="text-center space-y-3">
-          <AlertCircleIcon className="size-10 text-muted-foreground mx-auto" />
-          <p className="text-muted-foreground">This assessment has no questions.</p>
-          <Button variant="outline" asChild>
-            <Link to="/student/assessments">Back to Assessments</Link>
-          </Button>
-        </div>
-      </div>
-    );
-  }
-
-  const assessment = assessmentApi.mapBackendAssessment(assessmentState.data);
-  const attempt = attemptState.data;
-  const currentQuestion = questions[currentIndex];
-  const currentDto = attempt.questions[currentIndex];
-  const isEditable = attemptIsEditable && !timeExpired;
-
-  const isAnswered = (question: Question): boolean => {
-    const value = answers[question.id];
-    if (value === undefined || value === null) return false;
-    if (typeof value === "string") return value.trim().length > 0;
-    return value.length > 0;
   };
 
-  const navigatorStates: NavigatorQuestionState[] = questions.map((question) => ({
-    questionId: question.id,
-    answered: isAnswered(question),
-    flagged: flags.has(question.id),
+  const backLink = <Button variant="ghost" asChild><Link to={back.to} state={back.state}>{back.label}</Link></Button>;
+  if (overview.loading || attemptState.loading)
+    return <div className="space-y-3">{backLink}<LoadingState label={checkingDeadline ? "Checking the attempt deadline..." : "Loading assessment attempt..."} /></div>;
+  if (!attempt && !attemptState.error)
+    return <div className="space-y-3">{backLink}<EmptyState message="This attempt is unavailable." /></div>;
+  if (attemptState.error || overview.error)
+    return <div className="space-y-3">{backLink}<ErrorState message={attemptState.error ?? overview.error ?? ""} onRetry={attemptState.error ? reloadAttempt : overview.reload} /></div>;
+  if (!attempt || attempt.status !== "InProgress")
+    return <LoadingState label="Opening assessment result..." />;
+
+  const current = attempt.questions[questionIndex];
+  if (!current) return <div className="space-y-3">{backLink}<EmptyState message="This attempt has no available questions." /></div>;
+  const answerFor = (question: typeof current) =>
+    savedAnswers[question.attemptQuestionSqid]?.selectedOptionId ?? assessmentApi.mapAttemptAnswer(question);
+  const states = attempt.questions.map((question) => ({
+    questionId: question.attemptQuestionSqid,
+    answered: !!answerFor(question),
+    flagged: false,
   }));
-  const answeredCount = navigatorStates.filter((state) => state.answered).length;
-  const flaggedCount = navigatorStates.filter((state) => state.flagged).length;
-
-  const handleAnswer = async (value: string | string[]) => {
-    if (!isEditable || !assessmentId || !attemptId || !currentDto) return;
-
-    setAnswers((previous) => ({ ...previous, [currentQuestion.id]: value }));
-    setSavingQuestionId(currentQuestion.id);
-    setSaveError(null);
-    try {
-      await assessmentApi.saveAttemptAnswer(
-        assessmentId,
-        attemptId,
-        currentDto.attemptQuestionSqid,
-        answerPayload(currentQuestion, value),
-      );
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : "Unable to save this answer.");
-    } finally {
-      setSavingQuestionId(null);
-    }
-  };
-
-  const toggleFlag = (questionId: string) => {
-    setFlags((previous) => {
-      const next = new Set(previous);
-      if (next.has(questionId)) next.delete(questionId);
-      else next.add(questionId);
-      return next;
-    });
-  };
+  const answered = states.filter((state) => state.answered).length;
+  const busy = saving || submitting || checkingDeadline;
 
   return (
-    <div className="h-[calc(100vh-3.5rem)] flex flex-col overflow-hidden">
-      <div className="border-b bg-card shrink-0 px-4 lg:px-6 py-3">
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <Button variant="ghost" size="sm" asChild>
-              <Link to="/student/assessments"><ArrowLeftIcon className="size-4 mr-1" />Exit</Link>
-            </Button>
-            <Separator orientation="vertical" className="h-6" />
-            <div className="min-w-0">
-              <h1 className="text-sm font-bold truncate">{assessment.title}</h1>
-              <p className="text-xs text-muted-foreground">Attempt #{attempt.attemptNumber}</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {attemptIsEditable && assessment.duration > 0 && (
-              <CountdownTimer
-                startTime={attempt.startedAt}
-                durationMinutes={assessment.duration}
-                onExpire={handleExpire}
-              />
-            )}
-            <Badge variant={isEditable ? "warning" : "outline"}>
-              {isEditable ? "In Progress" : attempt.status}
-            </Badge>
-            {isEditable && (
-              <AlertDialog>
-                <AlertDialogTrigger asChild>
-                  <Button size="sm" disabled={submitting}>
-                    <SendIcon className="size-3.5 mr-1" />Submit
-                  </Button>
-                </AlertDialogTrigger>
-                <AlertDialogContent>
-                  <AlertDialogHeader>
-                    <AlertDialogTitle>Submit assessment?</AlertDialogTitle>
-                    <AlertDialogDescription>
-                      You answered {answeredCount} of {questions.length} questions. Unanswered questions will receive zero points. This action cannot be undone.
-                    </AlertDialogDescription>
-                  </AlertDialogHeader>
-                  {submitError && <p className="text-sm text-destructive px-4">{submitError}</p>}
-                  <AlertDialogFooter>
-                    <AlertDialogCancel>Keep Working</AlertDialogCancel>
-                    <AlertDialogAction onClick={() => void handleSubmit()} disabled={submitting}>
-                      {submitting ? "Submitting..." : "Submit Now"}
-                    </AlertDialogAction>
-                  </AlertDialogFooter>
-                </AlertDialogContent>
-              </AlertDialog>
-            )}
-            {timeExpired && submitError && (
-              <Button size="sm" variant="outline" onClick={() => void handleSubmit(true)} disabled={submitting}>
-                {submitting ? "Retrying..." : "Retry submission"}
-              </Button>
-            )}
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
+        <div className="flex items-center gap-3">
+          {backLink}
+          <div><h1 className="font-semibold">{overview.data?.activityInfo.title}</h1><p className="text-sm text-muted-foreground">Attempt #{attempt.attemptNumber}</p></div>
+        </div>
+        <div className="flex items-center gap-2">
+          {attempt.expiresAt && <CountdownTimer key={attempt.serverNow} expiresAt={attempt.expiresAt}
+            serverNow={attempt.serverNow} receivedAt={attempt.receivedAt} onExpire={checkDeadline} />}
+          <AlertDialog>
+            <AlertDialogTrigger asChild><Button disabled={busy || !!saveFailure}><SendIcon className="size-4" />{submitting ? "Submitting..." : "Submit"}</Button></AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Submit assessment?</AlertDialogTitle>
+                <AlertDialogDescription>You saved {answered} of {states.length} answers. Unanswered questions receive zero points.</AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Keep working</AlertDialogCancel>
+                <AlertDialogAction disabled={busy || !!saveFailure} onClick={() => void submit()}>Submit assessment</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </div>
+      </div>
+      {submitError && <p role="alert" className="text-sm text-destructive">{submitError}</p>}
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_16rem]">
+        <div className="space-y-4">
+          <Badge variant="outline">Question {questionIndex + 1} of {states.length}</Badge>
+          <Card><CardContent className="space-y-3 mt-4">
+            <QuestionAnswerRenderer question={assessmentApi.mapAttemptQuestion(current)} value={answerFor(current) ?? ""}
+              onChange={(option) => { if (typeof option === "string") void save(current.attemptQuestionSqid, option); }}
+              disabled={busy || !!saveFailure} />
+            {saving && <p role="status" className="text-sm text-muted-foreground">Saving answer...</p>}
+            {saveFailure && <div className="space-y-2">
+              <p role="alert" className="text-sm text-destructive">Answer save could not be confirmed. {saveFailure.message}</p>
+              {!saveFailure.conflict && <Button variant="outline" size="sm" onClick={() => void save(saveFailure.id, saveFailure.option)}>Retry save</Button>}
+              <Button variant="ghost" size="sm" onClick={() => {
+                setSaveFailure(null);
+                setSavedAnswers({});
+                reloadAttempt();
+              }}>Reload saved answers</Button>
+            </div>}
+          </CardContent></Card>
+          <div className="flex items-center justify-between gap-3">
+            <Button variant="outline" disabled={questionIndex === 0} onClick={() => setQuestionIndex(questionIndex - 1)}><ChevronLeftIcon className="size-4" />Previous</Button>
+            <span className="text-sm text-muted-foreground">{answered}/{states.length} saved</span>
+            <Button variant="outline" disabled={questionIndex + 1 === states.length} onClick={() => setQuestionIndex(questionIndex + 1)}>Next<ChevronRightIcon className="size-4" /></Button>
           </div>
         </div>
-        {(autoSubmitting || submitError) && (
-          <div className={cn("mt-2 text-right text-xs", submitError ? "text-destructive" : "text-muted-foreground")}>
-            {submitError ?? "Time expired. Submitting your assessment..."}
-          </div>
-        )}
-      </div>
-
-      <div className="flex-1 flex overflow-hidden">
-        <ScrollArea className="flex-1">
-          <div className="max-w-3xl mx-auto px-6 lg:px-10 py-6 space-y-6">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-medium text-muted-foreground">
-                  Question {currentIndex + 1} of {questions.length}
-                </span>
-                <Badge variant="outline">{currentQuestion.points} pts</Badge>
-              </div>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => toggleFlag(currentQuestion.id)}
-                disabled={!isEditable}
-                className={cn(flags.has(currentQuestion.id) && "text-warning-foreground")}
-              >
-                <FlagIcon className={cn("size-3.5 mr-1", flags.has(currentQuestion.id) && "fill-current")} />
-                {flags.has(currentQuestion.id) ? "Flagged" : "Flag"}
-              </Button>
-            </div>
-
-            <Card>
-              <CardContent className="p-6">
-                <QuestionAnswerRenderer
-                  question={currentQuestion}
-                  value={answers[currentQuestion.id] ?? (currentQuestion.type === "multiple-select" ? [] : "")}
-                  onChange={(value) => void handleAnswer(value)}
-                  disabled={!isEditable || savingQuestionId === currentQuestion.id}
-                />
-                {savingQuestionId === currentQuestion.id && (
-                  <p className="mt-4 text-xs text-muted-foreground">Saving answer...</p>
-                )}
-                {saveError && <p className="mt-4 text-sm text-destructive">{saveError}</p>}
-                {!isEditable && (
-                  <p className="mt-4 text-sm text-muted-foreground">This attempt is no longer editable.</p>
-                )}
-              </CardContent>
-            </Card>
-
-            <div className="flex items-center justify-between pt-2">
-              <Button variant="outline" onClick={() => setCurrentIndex((index) => Math.max(0, index - 1))} disabled={currentIndex === 0}>
-                <ChevronLeftIcon className="size-4 mr-1" />Previous
-              </Button>
-              <span className="text-xs text-muted-foreground">{answeredCount}/{questions.length} answered</span>
-              <Button variant="outline" onClick={() => setCurrentIndex((index) => Math.min(questions.length - 1, index + 1))} disabled={currentIndex === questions.length - 1}>
-                Next<ChevronRightIcon className="size-4 ml-1" />
-              </Button>
-            </div>
-          </div>
-        </ScrollArea>
-
-        <div className="w-72 border-l bg-card shrink-0 hidden lg:flex flex-col">
-          <div className="p-4 border-b">
-            <h3 className="text-sm font-semibold mb-1">Question Navigator</h3>
-            <p className="text-xs text-muted-foreground">Click any number to jump</p>
-          </div>
-          <div className="p-4 space-y-4">
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="flex items-center gap-1.5"><div className="size-3 rounded bg-primary" /><span className="text-muted-foreground">Answered</span></div>
-              <div className="flex items-center gap-1.5"><div className="size-3 rounded bg-muted border" /><span className="text-muted-foreground">Unanswered</span></div>
-              <div className="flex items-center gap-1.5"><div className="size-3 rounded bg-warning" /><span className="text-muted-foreground">Flagged</span></div>
-              <div className="flex items-center gap-1.5"><div className="size-3 rounded ring-2 ring-ring" /><span className="text-muted-foreground">Current</span></div>
-            </div>
-            <Separator />
-            <QuestionNavigator states={navigatorStates} currentIndex={currentIndex} onJump={setCurrentIndex} />
-          </div>
-          <div className="mt-auto p-4 border-t space-y-2">
-            <div className="flex items-center justify-between text-sm"><span className="text-muted-foreground">Answered</span><span className="font-medium">{answeredCount}/{questions.length}</span></div>
-            <div className="flex items-center justify-between text-sm"><span className="text-muted-foreground">Flagged</span><span className="font-medium">{flaggedCount}</span></div>
-            <div className="flex items-center justify-between text-sm"><span className="text-muted-foreground flex items-center gap-1"><ClockIcon className="size-3" />Time Limit</span><span className="font-medium">{assessment.duration} min</span></div>
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground"><CheckCircle2Icon className="size-3.5" />Answers save to the server</div>
-          </div>
+        <div className="space-y-3 rounded-lg border bg-card p-4">
+          <h2 className="text-sm font-medium">Questions</h2>
+          <QuestionNavigator states={states} currentIndex={questionIndex} onJump={setQuestionIndex} />
         </div>
       </div>
     </div>

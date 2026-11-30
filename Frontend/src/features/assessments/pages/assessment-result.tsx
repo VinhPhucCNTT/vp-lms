@@ -1,66 +1,59 @@
-import { Link, useParams } from "react-router-dom";
-import { ArrowLeftIcon, CheckCircle2Icon, TrophyIcon } from "lucide-react";
+import { Link, useLocation, useParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { LoadingState, ErrorState } from "@/shared/components/api-states";
+import { LoadingState, ErrorState, EmptyState } from "@/shared/components/api-states";
+import { ApiError } from "@/lib/api-client";
 import { useApi } from "@/lib/use-api";
-import { assessmentApi, type AssessmentAttemptDetailDto } from "@/features/assessments/assessment-api";
+import { assessmentApi } from "../assessment-api";
+import { assessmentBack } from "../assessment-navigation";
 
 export function AssessmentResultPage() {
-  const { assessmentId, attemptId } = useParams<{ assessmentId: string; attemptId: string }>();
-  const state = useApi<AssessmentAttemptDetailDto>(
-    () => assessmentApi.getAttempt(assessmentId ?? "", attemptId ?? ""),
-    [assessmentId, attemptId],
-  );
+  const { activityId, attemptId } = useParams<{ activityId: string; attemptId: string }>();
+  return <AssessmentResult key={`${activityId}:${attemptId}`} activityId={activityId ?? ""} attemptId={attemptId ?? ""} />;
+}
 
-  if (state.loading) return <LoadingState label="Loading assessment result..." />;
-  if (state.error) return <ErrorState message={state.error} onRetry={state.reload} />;
-  if (!state.data) return <ErrorState message="Assessment result is unavailable." onRetry={state.reload} />;
-
+function AssessmentResult({ activityId, attemptId }: { activityId: string; attemptId: string }) {
+  const location = useLocation();
+  const back = assessmentBack(location.state);
+  const state = useApi(async () => {
+    try {
+      return await assessmentApi.getAttempt(activityId, attemptId);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
+  });
   const attempt = state.data;
-  const score = attempt.totalScore ?? 0;
-  const percentage = attempt.maxScore > 0 ? Math.round((score / attempt.maxScore) * 100) : 0;
 
   return (
-    <div className="max-w-3xl mx-auto space-y-6">
-      <div className="flex items-center justify-between gap-4 border-b bg-card px-4 py-3">
-        <Button variant="ghost" size="sm" asChild>
-          <Link to="/student/assessments"><ArrowLeftIcon className="size-4 mr-1" />Assessments</Link>
-        </Button>
-        <Badge variant="success">{attempt.status}</Badge>
-      </div>
-
-      <Card>
-        <CardHeader className="text-center">
-          <TrophyIcon className="size-10 mx-auto text-primary" />
-          <CardTitle>Assessment Result</CardTitle>
-          <p className="text-sm text-muted-foreground">Attempt #{attempt.attemptNumber}</p>
-        </CardHeader>
-        <CardContent className="space-y-6">
-          <div className="text-center">
-            <p className="text-4xl font-bold">{score}/{attempt.maxScore}</p>
-            <p className="text-sm text-muted-foreground">{percentage}%</p>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2 text-sm">
-            <div className="rounded-lg border p-3">
-              <p className="text-muted-foreground">Submitted</p>
-              <p className="font-medium">{attempt.submittedAt ? new Date(attempt.submittedAt).toLocaleString() : "—"}</p>
-            </div>
-            <div className="rounded-lg border p-3">
-              <p className="text-muted-foreground">Questions</p>
-              <p className="font-medium">{attempt.questions.length}</p>
-            </div>
-          </div>
-          <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
-            <CheckCircle2Icon className="size-4 text-success" />
-            Your score has been saved.
-          </div>
-          <div className="flex justify-center">
-            <Button asChild><Link to="/student/assessments">Back to Assessments</Link></Button>
-          </div>
-        </CardContent>
-      </Card>
+    <div className="max-w-3xl mx-auto space-y-4">
+      <Button variant="ghost" asChild><Link to={back.to} state={back.state}>{back.label}</Link></Button>
+      {state.loading ? <LoadingState label="Loading assessment result..." /> :
+        state.error ? <ErrorState message={state.error} onRetry={state.reload} /> :
+          !attempt ? <EmptyState message="This attempt is unavailable." /> : (
+            <Card>
+              <CardHeader>
+                <CardTitle>Assessment result</CardTitle>
+                <div><Badge variant="outline">{attempt.status === "InProgress" ? "In progress" : attempt.status}</Badge></div>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <p className="text-sm">Attempt #{attempt.attemptNumber}</p>
+                {attempt.status === "InProgress" ? (
+                  <Button asChild><Link to={`/student/assessments/${activityId}/attempts/${attemptId}`} state={location.state}>Resume assessment</Link></Button>
+                ) : <>
+                  {attempt.submittedAt && <p className="text-sm">Finalized {new Date(attempt.submittedAt).toLocaleString()}</p>}
+                  {attempt.result ? (
+                    <dl className="grid gap-4 sm:grid-cols-3">
+                      <div><dt className="text-sm text-muted-foreground">Correct answers</dt><dd>{attempt.result.correctCount}/{attempt.result.questionCount}</dd></div>
+                      <div><dt className="text-sm text-muted-foreground">Points</dt><dd>{attempt.result.earnedPoints}/{attempt.result.availablePoints}</dd></div>
+                      <div><dt className="text-sm text-muted-foreground">Score out of 10</dt><dd>{attempt.result.scoreOutOfTen}</dd></div>
+                    </dl>
+                  ) : <p className="text-sm">This assessment does not display results.</p>}
+                </>}
+              </CardContent>
+            </Card>
+          )}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Backend.Persistence.Entities.Assessments;
 
 namespace Backend.Api.Core.Types;
@@ -19,7 +20,11 @@ public record AssessmentRequest(
 
 public record AssessmentResponse(
     ActivityDetailResponse ActivityInfo,
-    AssessmentInfo Info
+    AssessmentInfo Info,
+    int AttemptsUsed = 0,
+    string? LatestAttemptStatus = null,
+    string? LatestAttemptSqid = null,
+    string? ParticipationUnavailableReason = null
 );
 
 public record AssessmentListResponse(
@@ -27,10 +32,11 @@ public record AssessmentListResponse(
     AssessmentInfo Info,
     int QuestionCount,
     int AttemptsUsed,
-    decimal? BestScore,
-    decimal BestMaxScore,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] decimal? BestScore,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] decimal? BestMaxScore,
     string? LatestAttemptStatus,
-    string? LatestAttemptSqid
+    string? LatestAttemptSqid,
+    string? ParticipationUnavailableReason
 );
 
 public record AssessmentQuestionInfo(
@@ -59,9 +65,10 @@ public record AssessmentAttemptResponse(
     string AssessmentAttemptSqid,
     DateTime StartedAt,
     DateTime? SubmittedAt,
-    decimal? TotalScore,
-    bool? IsPassed,
-    int AttemptNumber
+    DateTime? ExpiresAt,
+    DateTime ServerNow,
+    int AttemptNumber,
+    string Status
 );
 
 public record AssessmentAttemptQuestionResponse(
@@ -71,8 +78,7 @@ public record AssessmentAttemptQuestionResponse(
     JsonDocument QuestionData,
     int OrderIndex,
     decimal Points,
-    bool IsFlagged,
-    JsonDocument? AnswerData,
+    SingleChoiceAnswer? AnswerData,
     DateTime? AnsweredAt
 );
 
@@ -80,15 +86,29 @@ public record AssessmentAttemptDetailResponse(
     string AssessmentAttemptSqid,
     DateTime StartedAt,
     DateTime? SubmittedAt,
-    decimal? TotalScore,
-    decimal MaxScore,
-    bool? IsPassed,
+    DateTime? ExpiresAt,
+    DateTime ServerNow,
     int AttemptNumber,
     string Status,
-    IReadOnlyList<AssessmentAttemptQuestionResponse> Questions
+    IReadOnlyList<AssessmentAttemptQuestionResponse> Questions,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AssessmentAggregateResult? Result
 );
 
-public record SaveAttemptAnswerRequest(JsonDocument AnswerData);
+public record AssessmentAggregateResult(int CorrectCount, int QuestionCount, decimal EarnedPoints,
+    decimal AvailablePoints, decimal ScoreOutOfTen)
+{
+    public static AssessmentAggregateResult From(AssessmentAttempt attempt)
+    {
+        var available = attempt.Questions.Sum(q => q.Points);
+        var earned = attempt.TotalScore ?? 0;
+        return new(attempt.Questions.Count(q => q.Answer?.IsCorrect == true), attempt.Questions.Count,
+            earned, available, available > 0 ? Math.Round(earned * 10 / available, 2) : 0);
+    }
+}
+
+public record SingleChoiceAnswer(string SelectedOptionId);
+public record SavedAttemptAnswer(string SelectedOptionId, DateTime AnsweredAt);
+public record SaveAttemptAnswerRequest(JsonDocument? AnswerData, DateTime? ExpectedAnsweredAt);
 
 public record QuestionBankInfo(
     string Name,

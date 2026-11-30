@@ -43,28 +43,34 @@ export interface AssessmentResourceInfoDto {
 }
 
 export interface AssessmentDetailDto {
-  resourceInfo: AssessmentResourceInfoDto;
+  activityInfo: AssessmentResourceInfoDto;
   info: AssessmentInfoDto;
+  attemptsUsed: number;
+  latestAttemptStatus: string | null;
+  latestAttemptSqid: string | null;
+  participationUnavailableReason: string | null;
 }
 
 export interface AssessmentListDto {
-  resourceInfo: AssessmentResourceInfoDto;
+  activityInfo: AssessmentResourceInfoDto;
   info: AssessmentInfoDto;
   questionCount: number;
   attemptsUsed: number;
-  bestScore: number | null;
-  bestMaxScore: number;
+  bestScore?: number;
+  bestMaxScore?: number;
   latestAttemptStatus: string | null;
   latestAttemptSqid: string | null;
+  participationUnavailableReason: string | null;
 }
 
 export interface AssessmentAttemptStartDto {
   assessmentAttemptSqid: string;
   startedAt: string;
   submittedAt: string | null;
-  totalScore: number | null;
-  isPassed: boolean | null;
+  expiresAt: string | null;
+  serverNow: string;
   attemptNumber: number;
+  status: string;
 }
 
 export interface AssessmentAttemptQuestionDto {
@@ -76,15 +82,19 @@ export interface AssessmentAttemptQuestionDto {
   };
   orderIndex: number;
   points: number;
-  isFlagged: boolean;
-  answerData: Record<string, unknown> | null;
+  answerData: { selectedOptionId: string } | null;
   answeredAt: string | null;
 }
 
 export interface AssessmentAttemptDetailDto extends AssessmentAttemptStartDto {
-  maxScore: number;
-  status: string;
   questions: AssessmentAttemptQuestionDto[];
+  result?: {
+    correctCount: number;
+    questionCount: number;
+    earnedPoints: number;
+    availablePoints: number;
+    scoreOutOfTen: number;
+  };
 }
 
 export interface QuestionDto {
@@ -159,8 +169,8 @@ function mapAssessment(dto: AssessmentDto): Assessment {
 
 function mapBackendAssessment(dto: AssessmentDetailDto | AssessmentListDto): AssessmentDto {
   return {
-    id: dto.resourceInfo.id,
-    title: dto.resourceInfo.title,
+    id: dto.activityInfo.id,
+    title: dto.activityInfo.title,
     description: dto.info.description ?? undefined,
     duration: dto.info.timeLimitMinutes ?? 0,
     maxAttempts: dto.info.maxAttempts,
@@ -172,12 +182,13 @@ function mapBackendAssessment(dto: AssessmentDetailDto | AssessmentListDto): Ass
 }
 
 function getAvailabilityStatus(dto: AssessmentListDto): string {
-  const now = Date.now();
-  if (dto.info.availableFrom && now < new Date(dto.info.availableFrom).getTime()) return "upcoming";
-  if (dto.info.availableUntil && now >= new Date(dto.info.availableUntil).getTime()) return "overdue";
   const latestStatus = dto.latestAttemptStatus?.toLowerCase();
   if (latestStatus === "inprogress") return "in-progress";
   if (latestStatus === "submitted" || latestStatus === "graded" || latestStatus === "expired") return "completed";
+  if (dto.participationUnavailableReason) return "unavailable";
+  const now = Date.now();
+  if (dto.info.availableFrom && now < new Date(dto.info.availableFrom).getTime()) return "upcoming";
+  if (dto.info.availableUntil && now >= new Date(dto.info.availableUntil).getTime()) return "overdue";
   return "available";
 }
 
@@ -222,19 +233,12 @@ function mapAttemptQuestion(dto: AssessmentAttemptQuestionDto): Question {
     text: dto.text,
     points: dto.points,
     difficulty: "medium",
-    options: dto.questionData.options,
+    options: dto.questionData.options?.map((option) => ({ ...option, isCorrect: false })),
   };
 }
 
-function mapAttemptAnswer(dto: AssessmentAttemptQuestionDto): string | string[] | undefined {
-  const answer = dto.answerData;
-  if (!answer) return undefined;
-
-  if (typeof answer.value === "boolean") return answer.value ? "true" : "false";
-  if (typeof answer.value === "string") return answer.value;
-  if (Array.isArray(answer.selectedOptionIds)) return answer.selectedOptionIds.filter((x): x is string => typeof x === "string");
-  if (typeof answer.selectedOptionId === "string") return answer.selectedOptionId;
-  return undefined;
+function mapAttemptAnswer(dto: AssessmentAttemptQuestionDto): string | undefined {
+  return dto.answerData?.selectedOptionId;
 }
 
 function mapAttempt(dto: AttemptDto): AssessmentAttempt {
@@ -262,8 +266,8 @@ export const assessmentApi = {
     return dtos.map((dto) => ({
       assessment: mapBackendAssessment(dto),
       status: getAvailabilityStatus(dto),
-      bestScore: dto.bestScore,
-      bestMaxScore: dto.bestMaxScore,
+      bestScore: dto.bestScore ?? null,
+      bestMaxScore: dto.bestMaxScore ?? 0,
       attemptsUsed: dto.attemptsUsed,
       questionCount: dto.questionCount,
       latestAttemptSqid: dto.latestAttemptSqid,
@@ -271,37 +275,38 @@ export const assessmentApi = {
   },
 
   // Student: get assessment discovery/detail data
-  async getAssessmentDetail(assessmentId: string): Promise<AssessmentDetailDto> {
-    return api.get<AssessmentDetailDto>(`/api/assessments/${assessmentId}`);
+  async getAssessmentDetail(activityId: string): Promise<AssessmentDetailDto> {
+    return api.get<AssessmentDetailDto>(`/api/assessments/${activityId}`);
   },
 
   // Student: create or resume the authenticated student's attempt
-  async startAssessment(assessmentId: string): Promise<AssessmentAttemptStartDto> {
-    return api.post<AssessmentAttemptStartDto>(`/api/assessments/${assessmentId}/start`);
+  async startAssessment(activityId: string): Promise<AssessmentAttemptStartDto> {
+    return api.post<AssessmentAttemptStartDto>(`/api/assessments/${activityId}/start`);
   },
 
   // Student: read the persisted attempt state for the current student
-  async getAttempt(assessmentId: string, attemptId: string): Promise<AssessmentAttemptDetailDto> {
-    return api.get<AssessmentAttemptDetailDto>(`/api/assessments/${assessmentId}/attempt/${attemptId}`);
+  async getAttempt(activityId: string, attemptId: string): Promise<AssessmentAttemptDetailDto> {
+    return api.get<AssessmentAttemptDetailDto>(`/api/assessments/${activityId}/attempt/${attemptId}`);
   },
 
   // Student: persist one answer without submitting the assessment
   async saveAttemptAnswer(
-    assessmentId: string,
+    activityId: string,
     attemptId: string,
     attemptQuestionId: string,
-    answerData: Record<string, unknown>,
-  ): Promise<void> {
-    await api.post<void>(
-      `/api/assessments/${assessmentId}/attempt/${attemptId}/question/${attemptQuestionId}/answer`,
-      { answerData },
+    selectedOptionId: string,
+    expectedAnsweredAt: string | null,
+  ): Promise<{ selectedOptionId: string; answeredAt: string }> {
+    return api.post<{ selectedOptionId: string; answeredAt: string }>(
+      `/api/assessments/${activityId}/attempt/${attemptId}/question/${attemptQuestionId}/answer`,
+      { answerData: { selectedOptionId }, expectedAnsweredAt },
     );
   },
 
   // Student: finalize and grade the current attempt
-  async submitAttempt(assessmentId: string, attemptId: string): Promise<AssessmentAttemptDetailDto> {
+  async submitAttempt(activityId: string, attemptId: string): Promise<AssessmentAttemptDetailDto> {
     return api.post<AssessmentAttemptDetailDto>(
-      `/api/assessments/${assessmentId}/attempt/${attemptId}/submit`,
+      `/api/assessments/${activityId}/attempt/${attemptId}/submit`,
     );
   },
 

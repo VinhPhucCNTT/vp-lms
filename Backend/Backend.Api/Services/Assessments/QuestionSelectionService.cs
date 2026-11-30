@@ -1,59 +1,38 @@
 using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
 using Backend.Persistence.Data;
+using Backend.Persistence.Entities.Assessments;
 using Microsoft.EntityFrameworkCore;
 
 namespace Backend.Api.Services.Assessments;
 
 public interface IQuestionSelectionService
 {
-    public Task<Result<IReadOnlyList<SelectedQuestion>>>
-        SelectForAttemptAsync(
-            long assessmentId,
-            CancellationToken ct = default);
+    Task<Result<IReadOnlyList<SelectedQuestion>>> SelectForAttemptAsync(
+        AppDbContext db, long assessmentId, CancellationToken ct);
 }
 
-public sealed class QuestionSelectionService(
-    IDbContextFactory<AppDbContext> dbFactory) : IQuestionSelectionService
+public sealed class QuestionSelectionService : IQuestionSelectionService
 {
-    private readonly IDbContextFactory<AppDbContext> _dbFactory = dbFactory;
-
-    public async Task<Result<IReadOnlyList<SelectedQuestion>>>
-        SelectForAttemptAsync(
-            long assessmentId,
-            CancellationToken ct = default)
+    public async Task<Result<IReadOnlyList<SelectedQuestion>>> SelectForAttemptAsync(
+        AppDbContext db, long assessmentId, CancellationToken ct)
     {
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
-
-        var exists = await db.Assessments
-            .AnyAsync(x => x.Id == assessmentId, ct);
-
-        if (!exists)
-        {
-            return Result<IReadOnlyList<SelectedQuestion>>
-                .Failure(ActivityErrors.NotFound);
-        }
-
-        var questions = await db.AssessmentQuestions
-            .AsNoTracking()
-            .Where(x => x.AssessmentId == assessmentId)
-            .OrderBy(x => x.OrderIndex)
-            .Select(x => new SelectedQuestion(
-                x.Id,
-                x.OrderIndex,
-                x.Points))
+        var questions = await db.AssessmentQuestions.AsNoTracking()
+            .Where(q => q.AssessmentId == assessmentId)
+            .OrderBy(q => q.OrderIndex)
             .ToListAsync(ct);
-
         if (questions.Count == 0)
-        {
-            return Result<IReadOnlyList<SelectedQuestion>>
-                .Failure(
-                    new Error(
-                        "assessment.no_questions",
-                        "The assessment contains no questions."));
-        }
+            return Result.Failure<IReadOnlyList<SelectedQuestion>>("assessment.no_questions", "This assessment has no questions.");
+        if (questions.Any(q => q.QuestionType != QuestionType.MultipleChoice ||
+            SingleChoiceContract.ReadQuestion(q.QuestionData) is null || q.Points <= 0))
+            return Result.Failure<IReadOnlyList<SelectedQuestion>>("assessment.unsupported_questions",
+                "This assessment is unavailable. It must contain only valid single-choice questions.");
+        // AssessmentAttempt.TotalScore is stored as numeric(5,2).
+        if (questions.Sum(q => q.Points) > 999.99m)
+            return Result.Failure<IReadOnlyList<SelectedQuestion>>("assessment.unsupported_points",
+                "This assessment exceeds the supported point total.");
 
-        return Result<IReadOnlyList<SelectedQuestion>>
-            .Success(questions);
+        return Result.Success<IReadOnlyList<SelectedQuestion>>(
+            questions.Select(q => new SelectedQuestion(q.Id, q.OrderIndex, q.Points)).ToList());
     }
 }

@@ -22,7 +22,7 @@ import { useApi } from "@/lib/use-api";
 import { assessmentApi, type StudentAssessmentSummaryDto } from "@/features/assessments/assessment-api";
 import { cn } from "@/lib/utils";
 
-type AssessmentStatus = "available" | "in-progress" | "completed" | "overdue" | "upcoming";
+type AssessmentStatus = "available" | "in-progress" | "completed" | "overdue" | "upcoming" | "unavailable";
 
 const statusConfig: Record<AssessmentStatus, { label: string; color: string; badge: "default" | "secondary" | "destructive" | "success" | "warning" | "outline" | "info" }> = {
   available: { label: "Available", color: "text-info", badge: "info" },
@@ -30,6 +30,7 @@ const statusConfig: Record<AssessmentStatus, { label: string; color: string; bad
   completed: { label: "Completed", color: "text-success", badge: "success" },
   overdue: { label: "Overdue", color: "text-destructive", badge: "destructive" },
   upcoming: { label: "Upcoming", color: "text-muted-foreground", badge: "outline" },
+  unavailable: { label: "Unavailable", color: "text-muted-foreground", badge: "outline" },
 };
 
 export function StudentAssessments() {
@@ -46,7 +47,7 @@ export function StudentAssessments() {
     completed: items.filter((a) => a.status === "completed").length,
     overdue: items.filter((a) => a.status === "overdue").length,
     avgScore: (() => {
-      const scored = items.filter((a) => a.bestScore !== null);
+      const scored = items.filter((a) => a.bestScore !== null && a.bestMaxScore > 0);
       if (scored.length === 0) return 0;
       const pcts = scored.map((a) => (a.bestScore! / a.bestMaxScore) * 100);
       return pcts.reduce((s, p) => s + p, 0) / pcts.length;
@@ -102,7 +103,7 @@ export function StudentAssessments() {
         <div className="grid gap-4">
           {items.map((item) => {
             const cfg = statusConfig[item.status as AssessmentStatus] ?? statusConfig.available;
-            const scorePct = item.bestScore !== null
+            const scorePct = item.bestScore !== null && item.bestMaxScore > 0
               ? Math.round((item.bestScore / item.bestMaxScore) * 100)
               : null;
             const passed = item.assessment.passingScore !== undefined && scorePct !== null && scorePct >= item.assessment.passingScore;
@@ -115,7 +116,7 @@ export function StudentAssessments() {
                       <div className="flex items-center gap-2 flex-wrap">
                         {item.course && <Badge variant="outline">{item.course.code}</Badge>}
                         <Badge variant={cfg.badge}>{cfg.label}</Badge>
-                        {item.status === "completed" && scorePct !== null && (
+                        {item.status === "completed" && scorePct !== null && item.assessment.passingScore !== undefined && (
                           <Badge variant={passed ? "success" : "destructive"}>
                             {passed ? "Passed" : "Failed"}
                           </Badge>
@@ -142,15 +143,15 @@ export function StudentAssessments() {
                         </span>
                         <span className="flex items-center gap-1">
                           <CalendarIcon className="size-3" />
-                          Due {item.assessment.dueDate}
+                          {item.assessment.dueDate ? `Start by ${new Date(item.assessment.dueDate).toLocaleString()}` : "No start deadline"}
                         </span>
                       </div>
                     </div>
 
                     <div className="text-right space-y-3 shrink-0">
-                      {item.bestScore !== null && (
+                      {scorePct !== null && (
                         <div>
-                          <p className={cn("text-2xl font-bold", passed ? "text-success" : "text-destructive")}>
+                          <p className="text-2xl font-bold">
                             {scorePct}%
                           </p>
                           <p className="text-xs text-muted-foreground">
@@ -162,13 +163,15 @@ export function StudentAssessments() {
                         size="sm"
                         variant={item.status === "available" ? "default" : "outline"}
                         disabled={item.status === "upcoming" || item.status === "overdue"}
-                        asChild={item.status === "available" || item.status === "in-progress"}
+                        asChild={["available", "in-progress", "completed", "unavailable"].includes(item.status)}
                       >
                         {(item.status === "available" || item.status === "in-progress") ? (
                           <Link to={`/student/assessments/${item.assessment.id}`}>
                             <PlayIcon className="size-3.5 mr-1" />
                             {item.status === "in-progress" ? "Resume" : "Start"}
                           </Link>
+                        ) : item.status === "unavailable" ? (
+                          <Link to={`/student/assessments/${item.assessment.id}`}>View details</Link>
                         ) : item.status === "completed" ? (
                           <Link to={`/student/assessments/${item.assessment.id}/results/${item.latestAttemptSqid}`}>
                             <EyeIcon className="size-3.5 mr-1" />

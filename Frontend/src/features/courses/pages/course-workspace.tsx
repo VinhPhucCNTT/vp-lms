@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useParams, Link } from "react-router-dom";
+import { useLocation, useNavigate, useParams, Link } from "react-router-dom";
 import {
     PlayCircleIcon,
     FileTextIcon,
@@ -42,6 +42,8 @@ import { courseApi } from "@/features/courses/api/course-api";
 import type { ModuleResponse } from "@/features/courses/api/course-api";
 import { WorkspaceLesson } from "@/features/courses/components/workspace-lesson";
 import { StudentAssignmentPanel } from "@/features/assignments/components/student-assignment-panel";
+import { StudentAssessmentOverview } from "@/features/assessments/pages/assessment-detail";
+import type { AssessmentReturn } from "@/features/assessments/assessment-navigation";
 import { ActivityType as ApiActivityType, type ActivityResponse } from "@/features/activity/activity-api";
 import type { PaginatedResponse } from "@/shared/types";
 import { ApiError } from "@/lib/api-client";
@@ -1137,11 +1139,12 @@ function WorkspaceModules({ courseId, page, initialPage, onPageChange, onOpen }:
     );
 }
 
-function WorkspaceActivities({ module, page, onPageChange, onBack }: {
+function WorkspaceActivities({ module, page, onPageChange, onBack, assessmentReturn }: {
     module: ModuleResponse;
     page: number;
     onPageChange: (page: number) => void;
     onBack: () => void;
+    assessmentReturn: AssessmentReturn;
 }) {
     const { data, loading, error, reload } = useApi(() =>
         workspaceRead(courseApi.getModuleActivities(module.id, page, WORKSPACE_PAGE_SIZE)));
@@ -1169,6 +1172,8 @@ function WorkspaceActivities({ module, page, onPageChange, onBack }: {
                         <WorkspaceLesson key={selectedActivity.id} activityId={selectedActivity.id} />
                     ) : selectedActivity.type === ApiActivityType.Assignment ? (
                         <StudentAssignmentPanel key={selectedActivity.id} activityId={selectedActivity.id} inWorkspace />
+                    ) : selectedActivity.type === ApiActivityType.Assessment ? (
+                        <StudentAssessmentOverview key={selectedActivity.id} activityId={selectedActivity.id} assessmentReturn={assessmentReturn} />
                     ) : (
                         <Card><CardContent className="py-8 text-sm text-muted-foreground">
                             You can browse this activity's title and type here. Its content and participation screen are not included in this workspace yet.
@@ -1206,7 +1211,9 @@ function WorkspaceActivities({ module, page, onPageChange, onBack }: {
     );
 }
 
-function RealCourseWorkspace({ courseId }: { courseId: string }) {
+function RealCourseWorkspace({ courseId, origin }: { courseId: string; origin?: AssessmentReturn }) {
+    const navigate = useNavigate();
+    const location = useLocation();
     const { data, loading, error, reload } = useApi(async () => {
         const [course, modules] = await workspaceRead(Promise.all([
             courseApi.getCourseMetadata(courseId),
@@ -1214,20 +1221,28 @@ function RealCourseWorkspace({ courseId }: { courseId: string }) {
         ]));
         return { course, modules };
     });
-    const [modulePage, setModulePage] = React.useState(1);
-    const [activityPage, setActivityPage] = React.useState(1);
-    const [selectedModule, setSelectedModule] = React.useState<ModuleResponse | null>(null);
+    const [modulePage, setModulePage] = React.useState(origin?.modulePage ?? 1);
+    const [activityPage, setActivityPage] = React.useState(origin?.activityPage ?? 1);
+    const [selectedModule, setSelectedModule] = React.useState<ModuleResponse | null>(origin?.module ?? null);
     // The initial page is used once; later visits fetch again to recheck visibility.
-    const [useInitialPage, setUseInitialPage] = React.useState(true);
+    const [useInitialPage, setUseInitialPage] = React.useState(!origin);
 
+    const rememberActivityPage = (module: ModuleResponse | null, page: number) => {
+        navigate(location.pathname + location.search, {
+            replace: true,
+            state: module ? { assessmentReturn: { courseId, module, modulePage, activityPage: page } } : null,
+        });
+    };
     const openModule = (module: ModuleResponse) => {
         setUseInitialPage(false);
         setActivityPage(1);
         setSelectedModule(module);
+        rememberActivityPage(module, 1);
     };
     const backToModules = () => {
         setSelectedModule(null);
         setActivityPage(1);
+        rememberActivityPage(null, 1);
     };
 
     return (
@@ -1255,7 +1270,9 @@ function RealCourseWorkspace({ courseId }: { courseId: string }) {
                         </Card>
                     )}
                     {selectedModule ? (
-                        <WorkspaceActivities key={`${selectedModule.id}:${activityPage}`} module={selectedModule} page={activityPage} onPageChange={setActivityPage} onBack={backToModules} />
+                        <WorkspaceActivities key={`${selectedModule.id}:${activityPage}`} module={selectedModule} page={activityPage}
+                            onPageChange={(page) => { setActivityPage(page); rememberActivityPage(selectedModule, page); }} onBack={backToModules}
+                            assessmentReturn={{ courseId, module: selectedModule, modulePage, activityPage }} />
                     ) : (
                         <div className="space-y-3">
                             <h2 className="text-lg font-semibold">Modules</h2>
@@ -1272,6 +1289,8 @@ function RealCourseWorkspace({ courseId }: { courseId: string }) {
 
 export function CourseWorkspace() {
     const { courseId } = useParams<{ courseId: string }>();
+    const { state } = useLocation();
+    const origin = state?.assessmentReturn as AssessmentReturn | undefined;
     // Remount all selection, pagination, and request state before a new course renders.
-    return <RealCourseWorkspace key={courseId} courseId={courseId ?? ""} />;
+    return <RealCourseWorkspace key={courseId} courseId={courseId ?? ""} origin={origin?.courseId === courseId ? origin : undefined} />;
 }

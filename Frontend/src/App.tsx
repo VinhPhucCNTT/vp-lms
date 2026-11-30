@@ -71,9 +71,9 @@ function App() {
                   <Route path="assignments" element={<StudentAssignments />} />
                   <Route path="assignments/:assignmentId" element={<StudentAssignmentDetailPage />} />
                   <Route path="assessments" element={<StudentAssessments />} />
-                  <Route path="assessments/:assessmentId" element={<AssessmentDetailPage />} />
-                  <Route path="assessments/:assessmentId/attempts/:attemptId" element={<AssessmentAttemptWorkspace />} />
-                  <Route path="assessments/:assessmentId/results/:attemptId" element={<AssessmentResultPage />} />
+                  <Route path="assessments/:activityId" element={<AssessmentDetailPage />} />
+                  <Route path="assessments/:activityId/attempts/:attemptId" element={<AssessmentAttemptWorkspace />} />
+                  <Route path="assessments/:activityId/results/:attemptId" element={<AssessmentResultPage />} />
                   <Route path="explore" element={<StudentExplore />} />
                 </Route>
               </Route>

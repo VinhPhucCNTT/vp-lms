@@ -6,7 +6,9 @@ VP-LMS is a learning-management application with a React/Vite/TypeScript fronten
 
 ## Current milestone
 
-Milestone 6A (Assignment Access and Text Participation) is implemented and manually accepted. Full Student Assignment Participation remains incomplete pending manual acceptance of Milestone 6B (Secure File and Combined Assignment Participation).
+Milestone 6 (Student Assignment Participation within the Course Workspace) is complete. Both 6A (Assignment Access and Text Participation) and 6B (Secure File and Combined Assignment Participation) passed manual frontend acceptance.
+
+Milestone 7A (Timed Single-Choice Assessment Participation) is implemented and pending manual frontend acceptance. Full Student Assessment Participation remains incomplete.
 
 ## Completed and verified
 
@@ -95,8 +97,15 @@ Authorization changes cover `GET /api/course/{courseId}`, `GET /api/course/{cour
 
 ### Milestone 6B — Secure File and Combined Assignment Participation
 
-- Implemented shared file participation, authenticated attachment downloads, multipart antiforgery, and serialized submission mutations. Manual browser acceptance is pending.
-- Automated verification passed 40 database-free tests, 80 PostgreSQL integration tests, and the backend and Vite builds. The TypeScript comparison retained the 103 existing diagnostics. Disposable PostgreSQL seeding verified fresh, upgrade, and repeat runs and preserved an attached 6A draft.
+- Implemented shared file participation, authenticated attachment downloads, multipart antiforgery, and serialized submission mutations.
+- Automated verification passed 40 database-free tests and 80 PostgreSQL integration tests. The backend Release build passed with zero warnings or errors. The Vite production build passed with the existing chunk-size warning. TypeScript remained at 103 existing diagnostics. Disposable PostgreSQL seeding verified fresh, upgrade, and repeat runs and preserved an attached 6A draft.
+- Manual frontend acceptance confirmed access to existing Text assignments and saved submissions, rejection of empty File-only submissions, and File-only upload, draft restoration, and final submission. A partially failed upload batch preserved successful uploads. Both mode accepted file-only and combined submissions, and a combined submission made through standalone detail was accessible in the workspace.
+- Manual frontend acceptance also confirmed drag-and-drop upload, access to and downloads of existing 6A draft attachments in both entry points, rejection of uploads after finalization, and activity-list pagination through both workspace return controls.
+
+### Milestone 7A — Timed Single-Choice Assessment Participation
+
+- Implemented the single-choice start, resume, answer, expiry, and submission flow in the workspace and standalone assessment routes. The API enforces current access, attempt ownership, antiforgery, and result visibility. Manual frontend acceptance is pending.
+- Automated verification passed 53 database-free tests, 115 PostgreSQL integration tests, and the backend Release and Vite production builds. TypeScript diagnostics decreased from 103 to 98 with no new diagnostics. Disposable migration and seed verification covered a fresh database, an upgrade preserving an existing attempt and assignment draft, and repeat seeding.
 
 ## Current known issues
 
@@ -104,16 +113,19 @@ Authorization changes cover `GET /api/course/{courseId}`, `GET /api/course/{cour
 - Several frontend API modules/pages still use stale DTOs, missing methods, or backend routes that do not exist.
 - The workspace appears to issue duplicate course, module, and activity GET requests during development. The cause is unconfirmed and investigation is deferred.
 - The backend test-project build reported vulnerability warnings for AutoMapper 16.1.1 (`NU1903`, `GHSA-6vhm-j9h7-f9gh` and `GHSA-gpwp-5797-mjff`). Dependency remediation is outstanding.
+- A process crash or ambiguous database commit may leave an orphaned physical assignment file. Unlinked assignment assets remain private.
+- The student sidebar lacks an Assignments link.
+- Assessment expiry is request-driven. An abandoned attempt may remain unfinalized until an authorized attempt request processes it. Attempt deadlines and point weights are fixed, while prompts, options, and grading keys still reference the current assessment question.
 - Markdown fragment links such as `#overview` update the URL without scrolling to the heading. The cause is unconfirmed, and internal heading-anchor support is deferred.
 - Lesson update and publish handlers still resolve course ownership through a module lookup using an activity ID. Correcting mutation authorization is deferred.
 
 ## Deferred features
 
 - Lesson attachments and progress tracking are unimplemented in the student course workspace. The instructor lesson authoring workflow remains unverified.
-- Full assignment participation from the course workspace is pending Milestone 6B acceptance.
-- Assessment authoring, question-bank management, and complete student/instructor assessment flows.
+- Instructor attachment access, submission review, and grading. Student UI for draft attachment removal, draft cancellation, and finalized-submission withdrawal.
+- Assessment authoring, question-bank management, instructor review, passwords, persistent flags, multiple-select and short-text participation, and background assessment expiry.
 - Coding problem listings/history and the RabbitMQ/Docker judge worker.
-- Instructor assignment authoring/grading UI, admin reporting, activity feed, announcements, and gradebook.
+- Instructor assignment authoring, admin reporting, activity feed, announcements, and gradebook.
 
 ## Important development context
 
