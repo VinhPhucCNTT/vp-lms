@@ -273,12 +273,17 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
     [InlineData("unsupported")]
     [InlineData("empty")]
     [InlineData("points")]
+    [InlineData("malformed multiple-select")]
+    [InlineData("malformed short text")]
     public async Task UnavailableAssessmentsDoNotConsumeAnAttempt(string reason)
     {
         await using var data = new WorkspaceData(api);
         var assessment = await SeedAsync(data, reason: reason);
         using var student = await data.LoginAsync(data.Student);
-        await ExpectAsync(PostAsync(student, Url(assessment.ActivityId) + "/start", await TokenAsync(student)), HttpStatusCode.BadRequest);
+        var url = Url(assessment.ActivityId);
+        if (reason is not ("upcoming" or "closed"))
+            Assert.NotNull((await student.GetFromJsonAsync<AssessmentResponse>(url))!.ParticipationUnavailableReason);
+        await ExpectAsync(PostAsync(student, url + "/start", await TokenAsync(student)), HttpStatusCode.BadRequest);
         await AssertNoAttemptAsync(assessment.Id);
     }
 
@@ -421,8 +426,229 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
         Assert.Equal(new AssessmentAggregateResult(2, 3, 5, 10, 5), recovered.Result);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MixedAnswersRestoreAndClearWithVersionsBeforeWeightedFinalization(bool showResults)
+    {
+        await using var data = new WorkspaceData(api);
+        var assessment = await SeedAsync(data, showResults: showResults, mixed: true);
+        using var student = await data.LoginAsync(data.Student);
+        var token = await TokenAsync(student);
+        var url = Url(assessment.ActivityId);
+        Assert.Null((await student.GetFromJsonAsync<AssessmentResponse>(url))!.ParticipationUnavailableReason);
+        var started = await StartAsync(student, url, token);
+        var attempt = AttemptUrl(url, started.AssessmentAttemptSqid);
+        var first = await ReadAsync(student, attempt);
+        Assert.Equal(new[] { "MultipleChoice", "MultipleSelect", "ShortAnswer", "ShortAnswer" },
+            first.Questions.Select(q => q.QuestionType));
+        Assert.Equal(new[] { 2m, 3m, 5m, 7m }, first.Questions.Select(q => q.Points));
+        Assert.Empty(first.Questions[2].QuestionData.RootElement.EnumerateObject());
+        Assert.Empty(first.Questions[3].QuestionData.RootElement.EnumerateObject());
+        Assert.All(first.Questions[1].QuestionData.RootElement.GetProperty("options").EnumerateArray(),
+            option => Assert.Equal(new[] { "id", "text" }, option.EnumerateObject().Select(field => field.Name)));
+        var answerUrls = first.Questions.Select(q => AnswerUrl(attempt, q.AttemptQuestionSqid)).ToArray();
+
+        await ExpectAsync(PostAsync(student, answerUrls[1], token, """{"selectedOptionIds":["one","one"]}"""), HttpStatusCode.BadRequest);
+        await ExpectAsync(PostAsync(student, answerUrls[1], token, """{"selectedOptionIds":["foreign"]}"""), HttpStatusCode.BadRequest);
+        await ExpectAsync(PostAsync(student, answerUrls[2], token, """{"text":null}"""), HttpStatusCode.BadRequest);
+        await ExpectAsync(PostAsync(student, answerUrls[0], token, ChoiceOne), HttpStatusCode.OK);
+        const string selection = """{"SelectedOptionIds":["three","one"]}""";
+        var selected = await SuccessAsync<SavedAttemptAnswer>(PostAsync(student, answerUrls[1], token, selection));
+        Assert.Equal(new[] { "one", "three" }, selected.SelectedOptionIds);
+        var replay = await SuccessAsync<SavedAttemptAnswer>(PostAsync(student, answerUrls[1], token,
+            """{"selectedOptionIds":["one","three"]}"""));
+        Assert.Equal(selected.AnsweredAt, replay.AnsweredAt);
+        await ExpectAsync(PostAsync(student, answerUrls[1], token, """{"selectedOptionIds":["one"]}"""), HttpStatusCode.Conflict);
+        var text = await SuccessAsync<SavedAttemptAnswer>(PostAsync(student, answerUrls[2], token, """{"Text":" Alpha Beta "}"""));
+        var text2 = await SuccessAsync<SavedAttemptAnswer>(PostAsync(student, answerUrls[3], token, """{"text":"  ALTERNATIVE  "}"""));
+
+        using var reopened = await data.LoginAsync(data.Student);
+        Assert.Equal(started.AssessmentAttemptSqid, (await StartAsync(reopened, url, await TokenAsync(reopened))).AssessmentAttemptSqid);
+        var restored = await ReadAsync(reopened, attempt);
+        Assert.Equal("one", restored.Questions[0].AnswerData!.SelectedOptionId);
+        Assert.Equal(selected.SelectedOptionIds, restored.Questions[1].AnswerData!.SelectedOptionIds);
+        Assert.Equal(" Alpha Beta ", restored.Questions[2].AnswerData!.Text);
+        Assert.Equal("  ALTERNATIVE  ", restored.Questions[3].AnswerData!.Text);
+
+        var clear = await SuccessAsync<SavedAttemptAnswer>(PostAsync(student, answerUrls[1], token,
+            """{"selectedOptionIds":[]}""", selected.AnsweredAt));
+        Assert.Empty(clear.SelectedOptionIds!);
+        Assert.True(clear.AnsweredAt > selected.AnsweredAt);
+        await ExpectAsync(PostAsync(student, answerUrls[1], token, selection, selected.AnsweredAt), HttpStatusCode.Conflict);
+        var clearText = await SuccessAsync<SavedAttemptAnswer>(PostAsync(student, answerUrls[3], token,
+            """{"text":"  \t  "}""", text2.AnsweredAt));
+        Assert.Equal("", clearText.Text);
+        Assert.True(clearText.AnsweredAt > text2.AnsweredAt);
+        await ExpectAsync(PostAsync(student, answerUrls[3], token, """{"text":"  ALTERNATIVE  "}""", text2.AnsweredAt), HttpStatusCode.Conflict);
+        var cleared = await ReadAsync(reopened, attempt);
+        Assert.Empty(cleared.Questions[1].AnswerData!.SelectedOptionIds!);
+        Assert.Equal(clear.AnsweredAt, cleared.Questions[1].AnsweredAt);
+        Assert.Equal("", cleared.Questions[3].AnswerData!.Text);
+        Assert.Equal(clearText.AnsweredAt, cleared.Questions[3].AnsweredAt);
+
+        await ExpectAsync(PostAsync(student, answerUrls[1], token, selection, clear.AnsweredAt), HttpStatusCode.OK);
+        await ExpectAsync(PostAsync(student, answerUrls[2], token, """{"text":"Alpha Beta"}""", text.AnsweredAt), HttpStatusCode.OK);
+        var body = await BodyAsync(PostAsync(student, attempt + "/submit", token));
+        AssertNoKeys(body);
+        var final = JsonSerializer.Deserialize<AssessmentAttemptDetailResponse>(body, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Empty(final.Questions);
+        Assert.Equal("Submitted", final.Status);
+        Assert.Equal(showResults ? new AssessmentAggregateResult(3, 4, 10, 17, 5.88m) : null, final.Result);
+        if (!showResults)
+        {
+            Assert.DoesNotContain("\"result\"", body);
+            Assert.DoesNotContain("\"bestScore\"", await BodyAsync(student.GetAsync(ListUrl)));
+        }
+        await using var db = await api.OpenDbAsync();
+        Assert.Equal(10, (await db.AssessmentAttempts.SingleAsync(a => a.AssessmentId == assessment.Id)).TotalScore);
+        var clearedText = await db.AttemptAnswers.SingleAsync(a =>
+            a.AttemptQuestion.Attempt.AssessmentId == assessment.Id && a.AttemptQuestion.OrderIndex == 3);
+        Assert.False(clearedText.IsCorrect);
+        Assert.Equal(0, clearedText.EarnedPoints);
+        var source = await db.AssessmentQuestions.SingleAsync(q => q.AssessmentId == assessment.Id && q.OrderIndex == 1);
+        source.IsDeleted = true;
+        await db.SaveChangesAsync();
+        Assert.Equal(final.Result, (await ReadAsync(reopened, attempt)).Result);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvalidSourceCannotShrinkOrFinalizeAnActiveAttempt(bool softDelete)
+    {
+        await using var data = new WorkspaceData(api);
+        var assessment = await SeedAsync(data, mixed: true);
+        using var student = await data.LoginAsync(data.Student);
+        var token = await TokenAsync(student);
+        var url = Url(assessment.ActivityId);
+        var started = await StartAsync(student, url, token);
+        var attempt = AttemptUrl(url, started.AssessmentAttemptSqid);
+        var first = (await ReadAsync(student, attempt)).Questions[0].AttemptQuestionSqid;
+        var saved = await SuccessAsync<SavedAttemptAnswer>(PostAsync(student, AnswerUrl(attempt, first), token, ChoiceOne));
+        await using var db = await api.OpenDbAsync();
+        var source = await db.AssessmentQuestions.SingleAsync(q => q.AssessmentId == assessment.Id && q.OrderIndex == 2);
+        if (softDelete)
+            source.IsDeleted = true;
+        else
+            source.QuestionData = JsonDocument.Parse("""{"acceptedAnswers":[]}""");
+        await db.SaveChangesAsync();
+
+        Assert.NotNull((await student.GetFromJsonAsync<AssessmentResponse>(url))!.ParticipationUnavailableReason);
+        await ExpectAsync(student.GetAsync(attempt), HttpStatusCode.BadRequest);
+        await ExpectAsync(PostAsync(student, url + "/start", token), HttpStatusCode.BadRequest);
+        await ExpectAsync(PostAsync(student, attempt + "/submit", token), HttpStatusCode.BadRequest);
+        await ExpectAsync(PostAsync(student, AnswerUrl(attempt, first), token, ChoiceTwo, saved.AnsweredAt), HttpStatusCode.BadRequest);
+        await ExpectAsync(FlagAsync(student, attempt, first, token, true), HttpStatusCode.BadRequest);
+        var persisted = await db.AssessmentAttempts.Include(a => a.Questions).ThenInclude(q => q.Answer)
+            .SingleAsync(a => a.AssessmentId == assessment.Id);
+        Assert.Equal(AssessmentAttemptStatus.InProgress, persisted.Status);
+        Assert.Null(persisted.TotalScore);
+        Assert.Null(persisted.SubmittedAt);
+        Assert.Equal(4, persisted.Questions.Count);
+        Assert.Equal(17, persisted.Questions.Sum(q => q.Points));
+        var question = persisted.Questions.Single(q => q.OrderIndex == 0);
+        Assert.False(question.IsFlagged);
+        Assert.Equal(saved.AnsweredAt, question.Answer!.AnsweredAt);
+        Assert.Null(question.Answer.GradedAt);
+    }
+
+    [Fact]
+    public async Task QuestionFlagsPersistIndependentlyAndRequireAnAuthorizedExplicitValue()
+    {
+        await using var data = new WorkspaceData(api);
+        var assessment = await SeedAsync(data, enrollPeer: true, mixed: true);
+        using var student = await data.LoginAsync(data.Student);
+        using var peer = await data.LoginAsync(data.Unenrolled);
+        var token = await TokenAsync(student);
+        var peerToken = await TokenAsync(peer);
+        var url = Url(assessment.ActivityId);
+        var started = await StartAsync(student, url, token);
+        var attempt = AttemptUrl(url, started.AssessmentAttemptSqid);
+        var question = (await ReadAsync(student, attempt)).Questions[1].AttemptQuestionSqid;
+        await ExpectAsync(FlagAsync(student, attempt, question, null, true), HttpStatusCode.BadRequest);
+        await ExpectAsync(FlagAsync(peer, attempt, question, peerToken, true), HttpStatusCode.NotFound);
+        var peerAttempt = AttemptUrl(url, (await StartAsync(peer, url, peerToken)).AssessmentAttemptSqid);
+        var foreignQuestion = (await ReadAsync(peer, peerAttempt)).Questions[1].AttemptQuestionSqid;
+        await ExpectAsync(FlagAsync(student, attempt, foreignQuestion, token, true), HttpStatusCode.NotFound);
+        await ExpectAsync(PostJsonAsync(student, FlagUrl(attempt, question), token, "{}"), HttpStatusCode.BadRequest);
+        await ExpectAsync(PostJsonAsync(student, FlagUrl(attempt, question), token, """{"isFlagged":"true"}"""), HttpStatusCode.BadRequest);
+        Assert.True((await SuccessAsync<AttemptQuestionFlagResponse>(FlagAsync(student, attempt, question, token, true))).IsFlagged);
+        Assert.True((await SuccessAsync<AttemptQuestionFlagResponse>(FlagAsync(student, attempt, question, token, true))).IsFlagged);
+
+        using var reopened = await data.LoginAsync(data.Student);
+        var flagged = (await ReadAsync(reopened, attempt)).Questions[1];
+        Assert.True(flagged.IsFlagged);
+        Assert.Null(flagged.AnswerData);
+        Assert.Null(flagged.AnsweredAt);
+        await using var db = await api.OpenDbAsync();
+        Assert.False(await db.AttemptAnswers.AnyAsync(a => a.AttemptQuestion.Attempt.AssessmentId == assessment.Id));
+
+        var saved = await SuccessAsync<SavedAttemptAnswer>(PostAsync(student, AnswerUrl(attempt, question), token,
+            """{"selectedOptionIds":["one","three"]}"""));
+        Assert.False((await SuccessAsync<AttemptQuestionFlagResponse>(FlagAsync(student, attempt, question, token, false))).IsFlagged);
+        var unflagged = (await ReadAsync(reopened, attempt)).Questions[1];
+        Assert.False(unflagged.IsFlagged);
+        Assert.Equal(saved.AnsweredAt, unflagged.AnsweredAt);
+        Assert.Equal(saved.SelectedOptionIds, unflagged.AnswerData!.SelectedOptionIds);
+        var final = await SuccessAsync<AssessmentAttemptDetailResponse>(PostAsync(student, attempt + "/submit", token));
+        Assert.Equal(new AssessmentAggregateResult(1, 4, 3, 17, 1.76m), final.Result);
+        Assert.Empty(final.Questions);
+        await ExpectAsync(FlagAsync(student, attempt, question, token, true), HttpStatusCode.BadRequest);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FlagsAndTextWritesCoordinateWithFinalization(bool expired)
+    {
+        await using var data = new WorkspaceData(api);
+        var assessment = await SeedAsync(data, mixed: true);
+        using var student = await data.LoginAsync(data.Student);
+        using var flagClient = await data.LoginAsync(data.Student);
+        using var finalClient = await data.LoginAsync(data.Student);
+        var token = await TokenAsync(student);
+        var flagToken = await TokenAsync(flagClient);
+        var finalToken = await TokenAsync(finalClient);
+        var url = Url(assessment.ActivityId);
+        var attempt = AttemptUrl(url, (await StartAsync(student, url, token)).AssessmentAttemptSqid);
+        var textQuestion = (await ReadAsync(student, attempt)).Questions[2].AttemptQuestionSqid;
+        await using var db = await api.OpenDbAsync();
+        if (expired)
+        {
+            var tracked = await db.AssessmentAttempts.SingleAsync(a => a.AssessmentId == assessment.Id);
+            tracked.ExpiresAt = DateTime.UtcNow.AddSeconds(-1);
+            await db.SaveChangesAsync();
+        }
+
+        var replies = await Task.WhenAll(
+            PostAsync(student, AnswerUrl(attempt, textQuestion), token, """{"text":"Alpha Beta"}"""),
+            FlagAsync(flagClient, attempt, textQuestion, flagToken, true),
+            PostAsync(finalClient, attempt + "/submit", finalToken));
+        using var answer = replies[0];
+        using var flag = replies[1];
+        using var final = replies[2];
+        if (expired)
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, answer.StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, flag.StatusCode);
+        }
+        Assert.Contains(answer.StatusCode, new[] { HttpStatusCode.OK, HttpStatusCode.BadRequest });
+        Assert.Contains(flag.StatusCode, new[] { HttpStatusCode.OK, HttpStatusCode.BadRequest });
+        final.EnsureSuccessStatusCode();
+        var completed = (await final.Content.ReadFromJsonAsync<AssessmentAttemptDetailResponse>())!;
+        var answerAccepted = answer.StatusCode == HttpStatusCode.OK;
+        Assert.Equal(expired ? "Expired" : "Submitted", completed.Status);
+        Assert.Equal(new AssessmentAggregateResult(answerAccepted ? 1 : 0, 4, answerAccepted ? 5 : 0, 17,
+            answerAccepted ? 2.94m : 0), completed.Result);
+        var row = await db.AttemptQuestions.AsNoTracking().Include(q => q.Answer)
+            .SingleAsync(q => q.Attempt.AssessmentId == assessment.Id && q.OrderIndex == 2);
+        Assert.Equal(flag.StatusCode == HttpStatusCode.OK, row.IsFlagged);
+        Assert.Equal(answerAccepted, row.Answer is not null);
+    }
+
     private async Task<Assessment> SeedAsync(WorkspaceData data, bool showResults = true,
-        bool enrollPeer = false, string? reason = null)
+        bool enrollPeer = false, string? reason = null, bool mixed = false)
     {
         await data.SeedAsync();
         await using var db = await api.OpenDbAsync();
@@ -442,8 +668,35 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
         };
         if (reason == "unsupported")
             assessment.Questions.Last().QuestionType = QuestionType.TrueFalse;
+        if (reason == "malformed multiple-select")
+        {
+            var question = assessment.Questions.Last();
+            question.QuestionType = QuestionType.MultipleSelect;
+            question.QuestionData = JsonDocument.Parse("""
+                {"options":[{"id":"one","text":"First","isCorrect":true},{"id":"one","text":"Second"}]}
+                """);
+        }
+        if (reason == "malformed short text")
+            assessment.Questions.Last().QuestionType = QuestionType.ShortAnswer;
         if (reason == "points")
             assessment.Questions.First().Points = 999;
+        if (mixed)
+        {
+            assessment.Questions =
+            [
+                MakeQuestion(0, 2),
+                new()
+                {
+                    OrderIndex = 1, Points = 3, QuestionType = QuestionType.MultipleSelect, Text = "Select all correct options",
+                    QuestionData = JsonDocument.Parse("""
+                        {"options":[{"id":"one","text":"First","isCorrect":true},
+                        {"id":"two","text":"Second"},{"id":"three","text":"Third","isCorrect":true}]}
+                        """)
+                },
+                MakeShortText(2, 5, """{"AcceptedAnswers":["Alpha Beta"],"IsCaseSensitive":true}"""),
+                MakeShortText(3, 7, """{"acceptedAnswers":["target","alternative"],"isCaseSensitive":false}""")
+            ];
+        }
         db.Assessments.Add(assessment);
         if (enrollPeer)
             db.Enrollments.Add(new Enrollment { CourseId = data.Course.Id, UserId = data.Unenrolled.Id });
@@ -462,10 +715,20 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
             """)
     };
 
+    private static AssessmentQuestion MakeShortText(int order, decimal points, string data) => new()
+    {
+        QuestionType = QuestionType.ShortAnswer,
+        Text = "Enter a short answer",
+        OrderIndex = order,
+        Points = points,
+        QuestionData = JsonDocument.Parse(data)
+    };
+
     private string Url(long activityId) => UrlForId(api.Encode(activityId));
     private static string UrlForId(string activityId) => ListUrl + activityId;
     private static string AttemptUrl(string url, string attemptId) => $"{url}/attempt/{attemptId}";
     private static string AnswerUrl(string url, string questionId) => $"{url}/question/{questionId}/answer";
+    private static string FlagUrl(string url, string questionId) => $"{url}/question/{questionId}/flag";
 
     private static async Task<string> TokenAsync(HttpClient client) =>
         (await client.GetFromJsonAsync<JsonElement>("/api/antiforgery/token")).GetProperty("token").GetString()!;
@@ -485,16 +748,25 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
         Assert.DoesNotContain("isCorrect", body, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("correctAnswer", body.Replace("correctCount", ""), StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("accessPassword", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("\"acceptedAnswers\"", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("\"isCaseSensitive\"", body, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static async Task<HttpResponseMessage> PostAsync(HttpClient client, string url, string? token,
-        string? answer = null, DateTime? expectedAnsweredAt = null)
+    private static Task<HttpResponseMessage> PostAsync(HttpClient client, string url, string? token,
+        string? answer = null, DateTime? expectedAnsweredAt = null) =>
+        PostJsonAsync(client, url, token, answer is null ? null :
+            "{\"answerData\":" + answer + ",\"expectedAnsweredAt\":" + JsonSerializer.Serialize(expectedAnsweredAt) + "}");
+
+    private static Task<HttpResponseMessage> FlagAsync(HttpClient client, string url, string questionId,
+        string? token, bool value) =>
+        PostJsonAsync(client, FlagUrl(url, questionId), token, JsonSerializer.Serialize(new { isFlagged = value }));
+
+    private static async Task<HttpResponseMessage> PostJsonAsync(HttpClient client, string url, string? token, string? json)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, url);
         if (token is not null) request.Headers.Add("X-CSRF-TOKEN", token);
-        if (answer is not null)
-            request.Content = new StringContent("{\"answerData\":" + answer + ",\"expectedAnsweredAt\":" +
-                JsonSerializer.Serialize(expectedAnsweredAt) + "}", System.Text.Encoding.UTF8, "application/json");
+        if (json is not null)
+            request.Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
         return await client.SendAsync(request);
     }
 

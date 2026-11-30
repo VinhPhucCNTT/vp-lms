@@ -16,8 +16,8 @@ public sealed class AssessmentSingleChoiceTests
     public void PublicChoicesUseCamelCaseAndExcludeKeys()
     {
         using var json = JsonDocument.Parse(QuestionJson);
-        var question = Assert.IsType<MultipleChoiceQuestion>(SingleChoiceContract.ReadQuestion(json));
-        using var publicData = SingleChoiceContract.PublicData(question);
+        var question = Assert.IsType<ParticipationQuestion>(ParticipationQuestion.Read(QuestionType.MultipleChoice, json));
+        using var publicData = question.PublicData();
         var option = publicData.RootElement.GetProperty("options")[0];
         Assert.Equal("one", option.GetProperty("id").GetString());
         Assert.Equal("First", option.GetProperty("text").GetString());
@@ -37,12 +37,12 @@ public sealed class AssessmentSingleChoiceTests
     {
         using var data = JsonDocument.Parse(QuestionJson);
         using var answer = JsonDocument.Parse(submitted);
-        var question = SingleChoiceContract.ReadQuestion(data)!;
-        var selected = SingleChoiceContract.ReadAnswer(answer, question);
-        Assert.Equal(expected, selected);
+        var question = ParticipationQuestion.Read(QuestionType.MultipleChoice, data)!;
+        var selected = question.ReadAnswer(answer);
+        Assert.Equal(expected, selected?.SelectedOptionId);
         if (selected is not null)
         {
-            using var normalized = SingleChoiceContract.WriteAnswer(selected);
+            using var normalized = ParticipationQuestion.WriteAnswer(selected);
             Assert.Equal(expected, normalized.RootElement.GetProperty("selectedOptionId").GetString());
         }
     }
@@ -54,15 +54,15 @@ public sealed class AssessmentSingleChoiceTests
     public void RejectsUnusableQuestionContent(string raw)
     {
         using var json = JsonDocument.Parse(raw);
-        Assert.Null(SingleChoiceContract.ReadQuestion(json));
+        Assert.Null(ParticipationQuestion.Read(QuestionType.MultipleChoice, json));
     }
 
     [Fact]
     public void GradesCorrectWrongAndSkippedAnswersUsingPersistedWeights()
     {
         using var json = JsonDocument.Parse(QuestionJson);
-        using var correct = SingleChoiceContract.WriteAnswer("one");
-        using var wrong = SingleChoiceContract.WriteAnswer("two");
+        using var correct = ParticipationQuestion.WriteAnswer(new AttemptAnswerData(SelectedOptionId: "one"));
+        using var wrong = ParticipationQuestion.WriteAnswer(new AttemptAnswerData(SelectedOptionId: "two"));
         var source = new AssessmentQuestion { Points = 50, QuestionType = QuestionType.MultipleChoice, QuestionData = json };
         var attempt = new AssessmentAttempt
         {

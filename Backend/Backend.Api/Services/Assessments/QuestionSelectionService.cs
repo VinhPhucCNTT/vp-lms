@@ -23,10 +23,9 @@ public sealed class QuestionSelectionService : IQuestionSelectionService
             .ToListAsync(ct);
         if (questions.Count == 0)
             return Result.Failure<IReadOnlyList<SelectedQuestion>>("assessment.no_questions", "This assessment has no questions.");
-        if (questions.Any(q => q.QuestionType != QuestionType.MultipleChoice ||
-            SingleChoiceContract.ReadQuestion(q.QuestionData) is null || q.Points <= 0))
+        if (questions.Any(q => q.Points <= 0 || ParticipationQuestion.Read(q.QuestionType, q.QuestionData) is null))
             return Result.Failure<IReadOnlyList<SelectedQuestion>>("assessment.unsupported_questions",
-                "This assessment is unavailable. It must contain only valid single-choice questions.");
+                "This assessment is unavailable. It contains an unsupported or invalid question.");
         // AssessmentAttempt.TotalScore is stored as numeric(5,2).
         if (questions.Sum(q => q.Points) > 999.99m)
             return Result.Failure<IReadOnlyList<SelectedQuestion>>("assessment.unsupported_points",

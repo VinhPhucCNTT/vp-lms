@@ -19,6 +19,8 @@ public interface IAssessmentAttemptService
     Task<Result<AssessmentAttempt>> SubmitAsync(long activityId, long attemptId, CancellationToken ct = default);
     Task<Result<SavedAttemptAnswer>> SaveAnswerAsync(long activityId, long attemptId, long attemptQuestionId,
         JsonDocument? answer, DateTime? expectedAnsweredAt, CancellationToken ct = default);
+    Task<Result<AttemptQuestionFlagResponse>> SetFlagAsync(long activityId, long attemptId, long attemptQuestionId,
+        bool isFlagged, CancellationToken ct = default);
 }
 
 public sealed class AssessmentAttemptService(
@@ -44,7 +46,7 @@ public sealed class AssessmentAttemptService(
             .OrderByDescending(a => a.AttemptNumber).FirstOrDefaultAsync(ct);
         if (active is not null)
         {
-            if (!CanParticipate(active))
+            if (!await CanParticipateAsync(db, active, ct))
                 return UnsupportedAttempt();
             var now = DateTime.UtcNow;
             if (IsExpired(active, now))
@@ -102,8 +104,21 @@ public sealed class AssessmentAttemptService(
     public Task<Result<AssessmentAttempt>> SubmitAsync(long activityId, long attemptId, CancellationToken ct = default) =>
         ReadOrFinalizeAsync(activityId, attemptId, submit: true, ct);
 
-    public async Task<Result<SavedAttemptAnswer>> SaveAnswerAsync(long activityId, long attemptId, long attemptQuestionId,
-        JsonDocument? answer, DateTime? expectedAnsweredAt, CancellationToken ct = default)
+    public Task<Result<SavedAttemptAnswer>> SaveAnswerAsync(long activityId, long attemptId, long attemptQuestionId,
+        JsonDocument? answer, DateTime? expectedAnsweredAt, CancellationToken ct = default) =>
+        MutateQuestionAsync(activityId, attemptId, attemptQuestionId,
+            (question, now) => ApplyAnswer(question, answer, expectedAnsweredAt, now), ct);
+
+    public Task<Result<AttemptQuestionFlagResponse>> SetFlagAsync(long activityId, long attemptId, long attemptQuestionId,
+        bool isFlagged, CancellationToken ct = default) =>
+        MutateQuestionAsync(activityId, attemptId, attemptQuestionId, (question, _) =>
+        {
+            question.IsFlagged = isFlagged;
+            return Result.Success(new AttemptQuestionFlagResponse(isFlagged));
+        }, ct);
+
+    private async Task<Result<T>> MutateQuestionAsync<T>(long activityId, long attemptId, long attemptQuestionId,
+        Func<AttemptQuestion, DateTime, Result<T>> mutate, CancellationToken ct)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var studentId = currentUser.UserId;
@@ -111,33 +126,48 @@ public sealed class AssessmentAttemptService(
         var attempt = await FindAttemptAsync(db, activityId, attemptId, studentId, ct);
         var question = attempt?.Questions.SingleOrDefault(q => q.Id == attemptQuestionId);
         if (attempt is null || question is null)
-            return Result.Failure<SavedAttemptAnswer>("notfound", "Assessment attempt question not found.");
+            return Result.Failure<T>("notfound", "Assessment attempt question not found.");
         if (attempt.Status != AssessmentAttemptStatus.InProgress)
-            return Result.Failure<SavedAttemptAnswer>("attempt.not_active", "This attempt is no longer editable.");
-        if (RequiresPassword(attempt.Assessment) || !CanParticipate(attempt))
-            return Result<SavedAttemptAnswer>.Failure(UnsupportedAttempt().Error!);
+            return Result.Failure<T>("attempt.not_active", "This attempt is no longer editable.");
+        if (RequiresPassword(attempt.Assessment) || !await CanParticipateAsync(db, attempt, ct))
+            return Result<T>.Failure(UnsupportedAttempt().Error!);
 
         var now = DateTime.UtcNow;
         if (IsExpired(attempt, now))
         {
             var result = await FinalizeAsync(db, attempt, now, ct);
             if (!result.IsSuccess)
-                return Result<SavedAttemptAnswer>.Failure(result.Error!);
+                return Result<T>.Failure(result.Error!);
             await transaction.CommitAsync(ct);
-            return Result.Failure<SavedAttemptAnswer>("attempt.expired", "The deadline passed. The saved answers were finalized.");
+            return Result.Failure<T>("attempt.expired", "The deadline passed. The saved answers were finalized.");
         }
 
-        var content = SingleChoiceContract.ReadQuestion(question.AssessmentQuestion.QuestionData)!;
-        var option = SingleChoiceContract.ReadAnswer(answer, content);
-        if (option is null)
-            return Result.Failure<SavedAttemptAnswer>("answer.invalid", "Select an available answer option.");
+        var updated = mutate(question, now);
+        if (!updated.IsSuccess)
+            return updated;
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return updated;
+    }
+
+    private static Result<SavedAttemptAnswer> ApplyAnswer(AttemptQuestion question, JsonDocument? answer,
+        DateTime? expectedAnsweredAt, DateTime now)
+    {
+        var source = question.AssessmentQuestion;
+        var content = ParticipationQuestion.Read(source.QuestionType, source.QuestionData)!;
+        var normalized = content.ReadAnswer(answer);
+        if (normalized is null)
+            return Result.Failure<SavedAttemptAnswer>("answer.invalid", "Invalid answer for this question.");
+
+        SavedAttemptAnswer Acknowledge(DateTime version) =>
+            new(normalized.SelectedOptionId, version, normalized.SelectedOptionIds, normalized.Text);
 
         var previous = question.Answer?.AnsweredAt;
         if (previous != expectedAnsweredAt)
         {
             // An interrupted request can be retried safely if its answer already arrived.
-            if (previous is { } savedAt && option == SingleChoiceContract.ReadAnswer(question.Answer?.AnswerData, content))
-                return Result.Success(new SavedAttemptAnswer(option, savedAt));
+            if (previous is { } savedAt && ParticipationQuestion.Equivalent(normalized, content.ReadAnswer(question.Answer?.AnswerData)))
+                return Result.Success(Acknowledge(savedAt));
             return Result.Failure<SavedAttemptAnswer>("answer.conflict", "A newer answer is saved. Reload saved answers to continue.");
         }
         // PostgreSQL timestamps have microsecond precision. Return the exact stored version.
@@ -145,17 +175,15 @@ public sealed class AssessmentAttemptService(
         if (previous is { } prior && ticks <= prior.Ticks)
             ticks = prior.Ticks + TimeSpan.TicksPerMicrosecond;
         var answeredAt = new DateTime(ticks, DateTimeKind.Utc);
-        var normalized = SingleChoiceContract.WriteAnswer(option);
+        var data = ParticipationQuestion.WriteAnswer(normalized);
         if (question.Answer is null)
-            question.Answer = new AttemptAnswer { AnswerData = normalized, AnsweredAt = answeredAt };
+            question.Answer = new AttemptAnswer { AnswerData = data, AnsweredAt = answeredAt };
         else
         {
-            question.Answer.AnswerData = normalized;
+            question.Answer.AnswerData = data;
             question.Answer.AnsweredAt = answeredAt;
         }
-        await db.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
-        return Result.Success(new SavedAttemptAnswer(option, answeredAt));
+        return Result.Success(Acknowledge(answeredAt));
     }
 
     private async Task<Result<AssessmentAttempt>> ReadOrFinalizeAsync(long activityId, long attemptId,
@@ -169,7 +197,7 @@ public sealed class AssessmentAttemptService(
             return Result<AssessmentAttempt>.Failure(ResultError.NotFound, "Assessment attempt not found.");
         if (attempt.Status != AssessmentAttemptStatus.InProgress)
             return Result.Success(attempt);
-        if (RequiresPassword(attempt.Assessment) || !CanParticipate(attempt))
+        if (RequiresPassword(attempt.Assessment) || !await CanParticipateAsync(db, attempt, ct))
             return UnsupportedAttempt();
 
         var now = DateTime.UtcNow;
@@ -203,24 +231,28 @@ public sealed class AssessmentAttemptService(
             .Where(a => StudentAssessmentAccess.Query(db, studentId)
                 .Any(assessment => assessment.Id == a.AssessmentId && assessment.ActivityId == activityId))
             .Include(a => a.Assessment)
-            .Include(a => a.Questions).ThenInclude(q => q.AssessmentQuestion)
             .Include(a => a.Questions).ThenInclude(q => q.Answer)
             .SingleOrDefaultAsync(ct);
 
     private static IQueryable<AssessmentAttempt> OwnAttempts(AppDbContext db, long assessmentId, long studentId) =>
         db.AssessmentAttempts.Where(a => a.AssessmentId == assessmentId && a.StudentId == studentId)
             .Include(a => a.Assessment)
-            .Include(a => a.Questions).ThenInclude(q => q.AssessmentQuestion)
             .Include(a => a.Questions).ThenInclude(q => q.Answer);
 
-    internal static bool CanParticipate(AssessmentAttempt attempt) =>
-        attempt.Questions.Count > 0 && attempt.Questions.All(q =>
-            q.AssessmentQuestion is { QuestionType: QuestionType.MultipleChoice } source &&
+    internal static async Task<bool> CanParticipateAsync(AppDbContext db, AssessmentAttempt attempt, CancellationToken ct)
+    {
+        // Load sources separately so the filter on a required source cannot hide its attempt question.
+        var sourceIds = attempt.Questions.Select(q => q.AssessmentQuestionId).ToArray();
+        var sources = await db.AssessmentQuestions.Where(q => sourceIds.Contains(q.Id))
+            .ToDictionaryAsync(q => q.Id, ct);
+        return sourceIds.Length > 0 && attempt.Questions.All(q =>
+            sources.TryGetValue(q.AssessmentQuestionId, out var source) &&
             source.AssessmentId == attempt.AssessmentId && !source.IsDeleted &&
-            SingleChoiceContract.ReadQuestion(source.QuestionData) is not null);
+            q.Points > 0 && ParticipationQuestion.Read(source.QuestionType, source.QuestionData) is not null);
+    }
 
     private static Result<AssessmentAttempt> UnsupportedAttempt() =>
-        Result.Failure<AssessmentAttempt>("attempt.unsupported", "This attempt is unavailable in the single-choice flow.");
+        Result.Failure<AssessmentAttempt>("attempt.unsupported", "This attempt contains a question that is no longer available or valid.");
 
     private static bool IsExpired(AssessmentAttempt attempt, DateTime now) =>
         attempt.ExpiresAt is { } deadline && now >= deadline;

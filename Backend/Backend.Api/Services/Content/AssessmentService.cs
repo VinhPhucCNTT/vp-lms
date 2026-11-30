@@ -123,11 +123,11 @@ public class AssessmentService(
             return "This assessment requires a password.";
         if (latest?.Status == AssessmentAttemptStatus.InProgress)
         {
-            var active = await db.AssessmentAttempts.AsNoTracking()
-                .Include(a => a.Questions).ThenInclude(q => q.AssessmentQuestion)
+            var active = await db.AssessmentAttempts
+                .Include(a => a.Questions)
                 .SingleOrDefaultAsync(a => a.Id == latest.Id, ct);
-            return active is not null && AssessmentAttemptService.CanParticipate(active)
-                ? null : "This attempt is unavailable in the single-choice flow.";
+            return active is not null && await AssessmentAttemptService.CanParticipateAsync(db, active, ct)
+                ? null : "This attempt contains a question that is no longer available or valid.";
         }
         var questions = await selection.SelectForAttemptAsync(db, assessment.Id, ct);
         return questions.Error?.Message;

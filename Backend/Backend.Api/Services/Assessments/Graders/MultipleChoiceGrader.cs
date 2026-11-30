@@ -10,13 +10,13 @@ public sealed class MultipleChoiceGrader : IQuestionGrader
 
     public Result<GradeResult> Grade(AssessmentQuestion question, AttemptAnswer? answer)
     {
-        var content = SingleChoiceContract.ReadQuestion(question.QuestionData);
+        var content = ParticipationQuestion.Read(Type, question.QuestionData);
         if (content is null)
             return Result<GradeResult>.Failure(QuestionErrors.InvalidContent);
         if (answer is null)
             return Result.Success(new GradeResult(0, false));
 
-        var optionId = SingleChoiceContract.ReadAnswer(answer.AnswerData, content);
+        var optionId = content.ReadAnswer(answer.AnswerData)?.SelectedOptionId;
         if (optionId is null)
             return Result.Failure<GradeResult>("answer.invalid", "Invalid multiple-choice answer.");
 

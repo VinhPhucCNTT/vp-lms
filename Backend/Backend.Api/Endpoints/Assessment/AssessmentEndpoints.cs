@@ -39,6 +39,10 @@ public static class AssessmentEndpoints
             HandleSaveAnswer).RequireAuthorization("IsStudent").AddEndpointFilter(ValidateAntiforgeryAsync);
 
         assessment.MapPost(
+            "{activityId}/attempt/{attemptId}/question/{attemptQuestionId}/flag",
+            HandleSetFlag).RequireAuthorization("IsStudent").AddEndpointFilter(ValidateAntiforgeryAsync);
+
+        assessment.MapPost(
             "{activityId}/attempt/{attemptId}/submit",
             HandleSubmit).RequireAuthorization("IsStudent").AddEndpointFilter(ValidateAntiforgeryAsync);
 
@@ -141,6 +145,22 @@ public static class AssessmentEndpoints
         return result.IsSuccess ? TypedResults.Ok(ToDetailResponse(result.Value!, sqidsEncoder)) : AttemptError(result.Error!);
     }
 
+    private static async Task<IResult> HandleSetFlag(string activityId, string attemptId, string attemptQuestionId,
+        SetAttemptQuestionFlagRequest request, SqidsEncoder<long> sqidsEncoder,
+        IAssessmentAttemptService attemptService, CancellationToken ct)
+    {
+        var activity = sqidsEncoder.Decode(activityId);
+        var attempt = sqidsEncoder.Decode(attemptId);
+        var question = sqidsEncoder.Decode(attemptQuestionId);
+        if (activity.Count != 1 || attempt.Count != 1 || question.Count != 1)
+            return TypedResults.BadRequest();
+        if (request.IsFlagged is not { } isFlagged)
+            return TypedResults.BadRequest(new Error("flag.invalid", "Supply a Boolean isFlagged value."));
+
+        var result = await attemptService.SetFlagAsync(activity[0], attempt[0], question[0], isFlagged, ct);
+        return result.IsSuccess ? TypedResults.Ok(result.Value) : AttemptError(result.Error!);
+    }
+
     private static IResult AttemptError(Error error) => error.Code switch
     {
         "notfound" => TypedResults.NotFound(error.Message),
@@ -153,11 +173,10 @@ public static class AssessmentEndpoints
         var active = attempt.Status == AssessmentAttemptStatus.InProgress;
         var questions = active ? attempt.Questions.OrderBy(q => q.OrderIndex).Select(q =>
         {
-            var content = SingleChoiceContract.ReadQuestion(q.AssessmentQuestion.QuestionData)!;
-            var answer = SingleChoiceContract.ReadAnswer(q.Answer?.AnswerData, content);
+            var content = ParticipationQuestion.Read(q.AssessmentQuestion.QuestionType, q.AssessmentQuestion.QuestionData)!;
             return new AssessmentAttemptQuestionResponse(sqids.Encode(q.Id), q.AssessmentQuestion.QuestionType.ToString(),
-                q.AssessmentQuestion.Text, SingleChoiceContract.PublicData(content), q.OrderIndex, q.Points,
-                answer is null ? null : new SingleChoiceAnswer(answer), q.Answer?.AnsweredAt);
+                q.AssessmentQuestion.Text, content.PublicData(), q.OrderIndex, q.Points,
+                content.ReadAnswer(q.Answer?.AnswerData), q.Answer?.AnsweredAt, q.IsFlagged);
         }).ToArray() : [];
 
         var result = !active && attempt.Assessment.ShowResults && attempt.TotalScore is not null

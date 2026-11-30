@@ -10,6 +10,8 @@ Milestone 6 (Student Assignment Participation within the Course Workspace) is co
 
 Milestone 7A (Timed Single-Choice Assessment Participation) is implemented and manually accepted. Full Student Assessment Participation remains incomplete.
 
+Milestone 7B (Baseline Question Types and Flags) is implemented and has passed automated verification. Manual browser acceptance is pending.
+
 ## Completed and verified
 
 ### Student Assignment Submission
@@ -109,6 +111,13 @@ Authorization changes cover `GET /api/course/{courseId}`, `GET /api/course/{cour
 - Manual frontend acceptance confirmed that starting, leaving, resuming and reloading preserved the attempt and saved answers. A manual submission with one incorrect answer yielded 2/3 correct, 7/10 points and a score of 7 out of 10. A second attempt was unavailable at the one-attempt limit.
 - Automatic expiration produced the Expired status and expected aggregate result. Returning restored activity-list page 2. Hidden results showed completion without scores or correct-answer counts. Blocking an answer save showed failure and retry controls without counting the answer as saved. Unblocking and retrying persisted the answer.
 
+## Milestone 7B verification
+
+- The existing student attempt flow supports single-choice, multiple-select, short-text, and mixed assessments with persistent question flags. Expiry remains request-driven and grading uses the points captured at start. A missing or invalid source question blocks active-attempt grading and preserves persisted state.
+- Automated verification passed 92 database-free tests, 124 PostgreSQL integration tests, the backend Release build, and the Vite production build. TypeScript diagnostics decreased from 98 to 97 with no additions.
+- Disposable PostgreSQL databases verified fresh and repeated seeding, soft-deleted fixture preservation, and an upgrade preserving existing assessment content, attempts, assignment submissions, and an attachment. No migration was needed.
+- Manual acceptance is pending for draft and retry behavior, flag controls, navigation, and expiry with pending text. The development fixtures are **Programming Mixed Questions** and **Timed Mixed Questions with Hidden Results** in **Introduction to Programming → Getting Started with Programming**.
+
 ## Current known issues
 
 - The full frontend TypeScript check has unrelated errors in course workspace, activity, admin, assessment, shared UI, and legacy mock-data code; the Vite production build succeeds.
@@ -125,7 +134,7 @@ Authorization changes cover `GET /api/course/{courseId}`, `GET /api/course/{cour
 
 - Lesson attachments and progress tracking are unimplemented in the student course workspace. The instructor lesson authoring workflow remains unverified.
 - Instructor attachment access, submission review, and grading. Student UI for draft attachment removal, draft cancellation, and finalized-submission withdrawal.
-- Assessment authoring, question-bank management, instructor review, passwords, persistent flags, multiple-select and short-text participation, and background assessment expiry.
+- Assessment authoring, question-bank management, instructor review, passwords, true/false participation, and background assessment expiry.
 - Coding problem listings/history and the RabbitMQ/Docker judge worker.
 - Instructor assignment authoring, admin reporting, activity feed, announcements, and gradebook.
 

@@ -42,6 +42,7 @@ interface QuestionAnswerRendererProps {
   question: Question;
   value: string | string[];
   onChange: (value: string | string[]) => void;
+  onBlur?: () => void;
   disabled?: boolean;
   showCorrect?: boolean;
 }
@@ -50,6 +51,7 @@ export function QuestionAnswerRenderer({
   question,
   value,
   onChange,
+  onBlur,
   disabled,
   showCorrect,
 }: QuestionAnswerRendererProps) {
@@ -76,6 +78,7 @@ export function QuestionAnswerRenderer({
           question={question}
           value={value}
           onChange={onChange}
+          onBlur={onBlur}
           disabled={disabled}
           showCorrect={showCorrect}
         />
@@ -88,12 +91,14 @@ function AnswerInput({
   question,
   value,
   onChange,
+  onBlur,
   disabled,
   showCorrect,
 }: {
   question: Question;
   value: string | string[];
   onChange: (value: string | string[]) => void;
+  onBlur?: () => void;
   disabled?: boolean;
   showCorrect?: boolean;
 }) {
@@ -199,6 +204,8 @@ function AnswerInput({
         <Input
           value={value as string}
           onChange={(e) => onChange(e.target.value)}
+          onBlur={onBlur}
+          aria-label="Short text answer"
           disabled={disabled}
           placeholder="Enter your answer..."
           className="max-w-xl"

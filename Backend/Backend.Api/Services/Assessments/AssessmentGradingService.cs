@@ -24,7 +24,7 @@ public sealed class AssessmentGradingService(IEnumerable<IQuestionGrader> grader
             if (!result.IsSuccess)
                 return Result.Failure(result.Error!);
 
-            // Single choice awards the points captured for the attempt, even if the source value changed.
+            // Award the points captured for the attempt, even if the source value changed.
             var earned = result.Value!.IsCorrect == true ? question.Points : 0;
             if (question.Answer is { } answer)
             {

@@ -42,6 +42,12 @@ function AssessmentResult({ activityId, attemptId }: { activityId: string; attem
                 {attempt.status === "InProgress" ? (
                   <Button asChild><Link to={`/student/assessments/${activityId}/attempts/${attemptId}`} state={location.state}>Resume assessment</Link></Button>
                 ) : <>
+                  {location.state?.unconfirmedAssessmentAnswers && <p role="status" className="text-sm">
+                    The attempt closed while some edits were unconfirmed. The result uses answers accepted before finalization.
+                  </p>}
+                  {location.state?.unconfirmedAssessmentFlags && <p role="status" className="text-sm">
+                    Some flag changes could not be confirmed before the attempt closed.
+                  </p>}
                   {attempt.submittedAt && <p className="text-sm">Finalized {new Date(attempt.submittedAt).toLocaleString()}</p>}
                   {attempt.result ? (
                     <dl className="grid gap-4 sm:grid-cols-3">

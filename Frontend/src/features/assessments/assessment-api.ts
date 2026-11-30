@@ -75,16 +75,21 @@ export interface AssessmentAttemptStartDto {
 
 export interface AssessmentAttemptQuestionDto {
   attemptQuestionSqid: string;
-  questionType: string;
+  questionType: "MultipleChoice" | "MultipleSelect" | "ShortAnswer";
   text: string;
   questionData: {
     options?: { id: string; text: string }[];
   };
   orderIndex: number;
   points: number;
-  answerData: { selectedOptionId: string } | null;
+  answerData: AttemptAnswerData | null;
   answeredAt: string | null;
+  isFlagged: boolean;
 }
+
+type AttemptAnswerData = { selectedOptionId: string } | { selectedOptionIds: string[] } | { text: string };
+export type AttemptAnswerValue = string | string[];
+export type AcknowledgedAnswer = { value: AttemptAnswerValue; answeredAt: string | null };
 
 export interface AssessmentAttemptDetailDto extends AssessmentAttemptStartDto {
   questions: AssessmentAttemptQuestionDto[];
@@ -211,24 +216,17 @@ function mapQuestion(dto: QuestionDto): Question {
   };
 }
 
-function mapAttemptQuestion(dto: AssessmentAttemptQuestionDto): Question {
-  const type = dto.questionType.toLowerCase();
-  const normalizedType = type === "multiplechoice"
-    ? "multiple-choice"
-    : type === "multipleselect"
-      ? "multiple-select"
-      : type === "truefalse"
-        ? "true-false"
-        : type === "shortanswer"
-          ? "short-answer"
-          : type === "coding"
-            ? "programming"
-            : "short-answer";
+const attemptQuestionTypes = {
+  MultipleChoice: "multiple-choice",
+  MultipleSelect: "multiple-select",
+  ShortAnswer: "short-answer",
+} as const;
 
+function mapAttemptQuestion(dto: AssessmentAttemptQuestionDto): Question {
   return {
     id: dto.attemptQuestionSqid,
     bankId: "",
-    type: normalizedType,
+    type: attemptQuestionTypes[dto.questionType],
     title: `Question ${dto.orderIndex + 1}`,
     text: dto.text,
     points: dto.points,
@@ -237,8 +235,14 @@ function mapAttemptQuestion(dto: AssessmentAttemptQuestionDto): Question {
   };
 }
 
-function mapAttemptAnswer(dto: AssessmentAttemptQuestionDto): string | undefined {
-  return dto.answerData?.selectedOptionId;
+function readAttemptAnswer(data: AttemptAnswerData | null, type: AssessmentAttemptQuestionDto["questionType"]): AttemptAnswerValue {
+  if (data === null) return type === "MultipleSelect" ? [] : "";
+  if ("selectedOptionIds" in data) return data.selectedOptionIds;
+  return "text" in data ? data.text : data.selectedOptionId;
+}
+
+function mapAttemptAnswer(dto: AssessmentAttemptQuestionDto): AcknowledgedAnswer {
+  return { value: readAttemptAnswer(dto.answerData, dto.questionType), answeredAt: dto.answeredAt };
 }
 
 function mapAttempt(dto: AttemptDto): AssessmentAttempt {
@@ -293,13 +297,23 @@ export const assessmentApi = {
   async saveAttemptAnswer(
     activityId: string,
     attemptId: string,
-    attemptQuestionId: string,
-    selectedOptionId: string,
+    question: AssessmentAttemptQuestionDto,
+    value: AttemptAnswerValue,
     expectedAnsweredAt: string | null,
-  ): Promise<{ selectedOptionId: string; answeredAt: string }> {
-    return api.post<{ selectedOptionId: string; answeredAt: string }>(
-      `/api/assessments/${activityId}/attempt/${attemptId}/question/${attemptQuestionId}/answer`,
-      { answerData: { selectedOptionId }, expectedAnsweredAt },
+  ): Promise<AcknowledgedAnswer> {
+    const answerData = Array.isArray(value) ? { selectedOptionIds: value } :
+      question.questionType === "ShortAnswer" ? { text: value } : { selectedOptionId: value };
+    const saved = await api.post<AttemptAnswerData & { answeredAt: string }>(
+      `/api/assessments/${activityId}/attempt/${attemptId}/question/${question.attemptQuestionSqid}/answer`,
+      { answerData, expectedAnsweredAt },
+    );
+    return { value: readAttemptAnswer(saved, question.questionType), answeredAt: saved.answeredAt };
+  },
+
+  async setAttemptQuestionFlag(activityId: string, attemptId: string, questionId: string, isFlagged: boolean) {
+    return api.post<{ isFlagged: boolean }>(
+      `/api/assessments/${activityId}/attempt/${attemptId}/question/${questionId}/flag`,
+      { isFlagged },
     );
   },
 

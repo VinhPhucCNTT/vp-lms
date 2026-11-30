@@ -744,7 +744,9 @@ public static class DevelopmentDataSeeder
         ("Combine Code and Notes", ActivityType.Assignment),
         ("Share a Run Log", ActivityType.Assignment),
         ("Quick Programming Check", ActivityType.Assessment),
-        ("Programming Check with Hidden Results", ActivityType.Assessment)
+        ("Programming Check with Hidden Results", ActivityType.Assessment),
+        ("Programming Mixed Questions", ActivityType.Assessment),
+        ("Timed Mixed Questions with Hidden Results", ActivityType.Assessment)
         };
 
         for (int i = 0; i < moduleData.Length; i++)
@@ -833,7 +835,20 @@ public static class DevelopmentDataSeeder
             ("Quick Programming Check", "A one-minute assessment for checking deadline behavior.", 1, true,
                 [Choice("Which value represents true in C#?", 2, "true", "\"true\"", "false")]),
             ("Programming Check with Hidden Results", "Submit to see completion status. Scores are hidden.", 10, false,
-                [Choice("Which operation adds two numbers in C#?", 3, "+", "-", "*")])
+                [Choice("Which operation adds two numbers in C#?", 3, "+", "-", "*")]),
+            ("Programming Mixed Questions", "Practice choices, short responses, and question flags.", 10, true,
+            [
+                Choice("What does Console.WriteLine(\"Hi\") display?", 1, "Hi", "WriteLine", "Nothing"),
+                MultiSelect("Select both loop keywords in C#.", 2, ("for", true), ("if", false), ("while", true)),
+                ShortText("Enter the C# keyword for returning a value. Case matters.", 3, true, "return"),
+                ShortText("Name the process of translating source code into executable instructions.", 4, false,
+                    "compilation", "compiling")
+            ]),
+            ("Timed Mixed Questions with Hidden Results", "A one-minute assessment with hidden results.", 1, false,
+            [
+                MultiSelect("Select both Boolean literals in C#.", 2, ("true", true), ("false", true), ("yes", false)),
+                ShortText("Name the C# type used to store true or false.", 3, false, "bool", "boolean")
+            ])
         ];
 
         foreach (var fixture in fixtures)
@@ -870,6 +885,27 @@ public static class DevelopmentDataSeeder
         {
             options = choices.Select((text, i) => new { id = $"option-{i + 1}", text, isCorrect = i == 0 })
         })
+    };
+
+    private static AssessmentQuestion MultiSelect(string prompt, decimal points,
+        params (string Text, bool IsCorrect)[] choices) => new()
+    {
+        QuestionType = QuestionType.MultipleSelect,
+        Text = prompt,
+        Points = points,
+        QuestionData = JsonSerializer.SerializeToDocument(new
+        {
+            options = choices.Select((option, i) => new { id = $"option-{i + 1}", text = option.Text, isCorrect = option.IsCorrect })
+        })
+    };
+
+    private static AssessmentQuestion ShortText(string prompt, decimal points, bool isCaseSensitive,
+        params string[] acceptedAnswers) => new()
+    {
+        QuestionType = QuestionType.ShortAnswer,
+        Text = prompt,
+        Points = points,
+        QuestionData = JsonSerializer.SerializeToDocument(new { acceptedAnswers, isCaseSensitive })
     };
 
     private static async Task EnsureStudentEnrollmentAsync(AppDbContext db, long courseId, long studentId)

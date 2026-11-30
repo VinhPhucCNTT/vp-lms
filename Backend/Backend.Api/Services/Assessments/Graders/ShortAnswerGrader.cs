@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
 using Backend.Persistence.Entities.Assessments;
@@ -15,10 +14,8 @@ public sealed class ShortAnswerGrader
         AssessmentQuestion question,
         AttemptAnswer? answer)
     {
-        var content =
-            question.QuestionData.Deserialize<ShortAnswerQuestion>();
-
-        if (content is null)
+        var contract = ParticipationQuestion.Read(Type, question.QuestionData);
+        if (contract?.ShortAnswer is not { } content)
         {
             return Result<GradeResult>.Failure(
                 QuestionErrors.InvalidContent);
@@ -30,10 +27,9 @@ public sealed class ShortAnswerGrader
                 new GradeResult(0, false));
         }
 
-        var response =
-            answer.AnswerData.Deserialize<ShortAnswerResponse>();
+        var text = contract.ReadAnswer(answer.AnswerData)?.Text;
 
-        if (response is null)
+        if (text is null)
         {
             return Result<GradeResult>.Failure(
                 new Error(
@@ -42,10 +38,10 @@ public sealed class ShortAnswerGrader
         }
 
         var submitted = Normalize(
-            response.Text ?? string.Empty,
+            text,
             content.IsCaseSensitive);
 
-        var correct = content.AcceptedAnswers
+        var correct = submitted.Length > 0 && content.AcceptedAnswers
             .Select(x =>
                 Normalize(x, content.IsCaseSensitive))
             .Any(x => x == submitted);
@@ -66,9 +62,4 @@ public sealed class ShortAnswerGrader
             ? value
             : value.ToLowerInvariant();
     }
-}
-
-public sealed class ShortAnswerResponse
-{
-    public string? Text { get; set; }
 }
