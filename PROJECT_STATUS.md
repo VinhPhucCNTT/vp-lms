@@ -8,9 +8,9 @@ VP-LMS is a learning-management application with a React/Vite/TypeScript fronten
 
 Milestone 6 (Student Assignment Participation within the Course Workspace) is complete. Both 6A (Assignment Access and Text Participation) and 6B (Secure File and Combined Assignment Participation) passed manual frontend acceptance.
 
-Milestone 7A (Timed Single-Choice Assessment Participation) is implemented and manually accepted. Full Student Assessment Participation remains incomplete.
+Milestone 7A (Timed Single-Choice Assessment Participation) is implemented and manually accepted.
 
-Milestone 7B (Baseline Question Types and Flags) is implemented and has passed automated verification. Manual browser acceptance is pending.
+Milestone 7B (Baseline Question Types and Flags) is implemented and manually accepted. Full Student Assessment Participation remains incomplete.
 
 ## Completed and verified
 
@@ -111,12 +111,15 @@ Authorization changes cover `GET /api/course/{courseId}`, `GET /api/course/{cour
 - Manual frontend acceptance confirmed that starting, leaving, resuming and reloading preserved the attempt and saved answers. A manual submission with one incorrect answer yielded 2/3 correct, 7/10 points and a score of 7 out of 10. A second attempt was unavailable at the one-attempt limit.
 - Automatic expiration produced the Expired status and expected aggregate result. Returning restored activity-list page 2. Hidden results showed completion without scores or correct-answer counts. Blocking an answer save showed failure and retry controls without counting the answer as saved. Unblocking and retrying persisted the answer.
 
-## Milestone 7B verification
+### Milestone 7B — Baseline Question Types and Flags
 
 - The existing student attempt flow supports single-choice, multiple-select, short-text, and mixed assessments with persistent question flags. Expiry remains request-driven and grading uses the points captured at start. A missing or invalid source question blocks active-attempt grading and preserves persisted state.
 - Automated verification passed 92 database-free tests, 124 PostgreSQL integration tests, the backend Release build, and the Vite production build. TypeScript diagnostics decreased from 98 to 97 with no additions.
 - Disposable PostgreSQL databases verified fresh and repeated seeding, soft-deleted fixture preservation, and an upgrade preserving existing assessment content, attempts, assignment submissions, and an attachment. No migration was needed.
-- Manual acceptance is pending for draft and retry behavior, flag controls, navigation, and expiry with pending text. The development fixtures are **Programming Mixed Questions** and **Timed Mixed Questions with Hidden Results** in **Introduction to Programming → Getting Started with Programming**.
+- Manual frontend acceptance confirmed mixed participation and weighted grading. Using `Return` on the case-sensitive question with the other answers correct yielded 3/4 correct, 7/10 points, and a score of 7 out of 10.
+- Answers, flags, unflags, and acknowledged clears survived reload and resume. Flagging an unanswered question left the saved count unchanged. Workspace and standalone return paths restored their expected navigation and pagination.
+- Throttled and blocked saves preserved the latest draft and error across question navigation. Unresolved answer failures blocked manual submission, retry restored saving, and cross-tab conflicts preserved the draft for reconciliation. Manual submission flushed pending text and produced the expected result. Expiry with an unconfirmed edit finalized the attempt, showed the notice on results, and kept scores hidden.
+- Development fixtures are **Programming Mixed Questions** and **Timed Mixed Questions with Hidden Results** in **Introduction to Programming → Getting Started with Programming**.
 
 ## Current known issues
 
@@ -127,6 +130,7 @@ Authorization changes cover `GET /api/course/{courseId}`, `GET /api/course/{cour
 - A process crash or ambiguous database commit may leave an orphaned physical assignment file. Unlinked assignment assets remain private.
 - The student sidebar lacks an Assignments link.
 - Assessment expiry is request-driven. An abandoned attempt may remain unfinalized until an authorized attempt request processes it. Attempt deadlines and point weights are fixed, while prompts, options, and grading keys still reference the current assessment question.
+- Unsaved assessment drafts live in the open page. In-app links and browser unload can warn about unresolved edits. Same-document history navigation and abrupt termination can bypass those warnings.
 - Markdown fragment links such as `#overview` update the URL without scrolling to the heading. The cause is unconfirmed, and internal heading-anchor support is deferred.
 - Lesson update and publish handlers still resolve course ownership through a module lookup using an activity ID. Correcting mutation authorization is deferred.
 
@@ -134,7 +138,7 @@ Authorization changes cover `GET /api/course/{courseId}`, `GET /api/course/{cour
 
 - Lesson attachments and progress tracking are unimplemented in the student course workspace. The instructor lesson authoring workflow remains unverified.
 - Instructor attachment access, submission review, and grading. Student UI for draft attachment removal, draft cancellation, and finalized-submission withdrawal.
-- Assessment authoring, question-bank management, instructor review, passwords, true/false participation, and background assessment expiry.
+- Assessment authoring, question-bank management, instructor review, password-protected participation, grouped question selection and shuffling, true/false participation, and background assessment expiry.
 - Coding problem listings/history and the RabbitMQ/Docker judge worker.
 - Instructor assignment authoring, admin reporting, activity feed, announcements, and gradebook.
 

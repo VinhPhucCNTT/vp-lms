@@ -1,6 +1,6 @@
 # VP-LMS architecture
 
-Source commit `7c31b9bddc26f890d834d29e16a6fb7ed63b00b4` · Documentation date 2026-11-30
+Source commit `b1a3d4c81d994612b0b6bae9ff95bb2796dfd40a` · Documentation date 2026-12-01
 
 ## Stack and ownership
 
@@ -17,11 +17,11 @@ Source commit `7c31b9bddc26f890d834d29e16a6fb7ed63b00b4` · Documentation date 2
 
 - Browser pages call feature adapters through `Frontend/src/lib/api-client.ts`. The client reads `VITE_API_BASE_URL` and defaults to the local API. Minimal API handlers bind HTTP input, decode Sqid identifiers where applicable and use validators and services. Services use `IDbContextFactory<AppDbContext>` and map results to response DTOs, often with AutoMapper. Access decisions belong to the backend. Backend paths in this section and the judge section are relative to their respective projects.
 - `Endpoints/AuthEndpoints.cs` and `Services/Auth/AuthenticationService.cs` implement login and JWT issuance with Argon2 password verification. The API validates signature, issuer, audience and lifetime. The frontend keeps the token and user in local storage and sends the bearer header. The client fetches an antiforgery token and sends the cookie and `X-CSRF-TOKEN` on applicable mutations. The API enables credentialed CORS for the local Vite origin.
-- `Program.cs` defines student/admin and instructor/admin role policies. Endpoint authorization and service checks vary by route. `CourseAuthorization` gates workspace metadata and lesson reads by ownership or enrollment and publication. Student assignment and assessment access predicates require enrollment and a published, live course, module and activity of the correct type. Submission and attempt operations also check caller ownership and route associations. Assignment upload and submit and assessment start, answer-save and submit enforce antiforgery. `UserEndpoints.cs` references `IsAdmin`, with no matching registration found in `Program.cs`. Treat other routes as requiring individual review.
+- `Program.cs` defines student/admin and instructor/admin role policies. Endpoint authorization and service checks vary by route. `CourseAuthorization` gates workspace metadata and lesson reads by ownership or enrollment and publication. Student assignment and assessment access predicates require enrollment and a published, live course, module and activity of the correct type. Submission and attempt operations also check caller ownership and route associations. Assignment upload and submit and assessment start, answer-save, flag and submit enforce antiforgery. `UserEndpoints.cs` references `IsAdmin`, with no matching registration found in `Program.cs`. Treat other routes as requiring individual review.
 - `Services/Content/FileService.cs` writes bytes beneath the configured local filesystem root and stores relative paths and metadata in PostgreSQL (`FileAsset`). `Endpoints/FileEndpoints.cs` returns the service's file result directly with stored content type and original name. Avatars and course images remain public. Assets under `submissions/` or linked to an assignment, including through a deleted link, require authentication, matching file and submission ownership, a live attachment link and current assignment access. Private responses use `Cache-Control: private, no-store`.
 
 - Assignment upload, submit and self-delete use a PostgreSQL transaction-scoped advisory lock per activity and student. Upload stages bytes and commits draft, file metadata and attachment link together. Known failures clean up staged files. A crash or ambiguous commit can leave an orphaned file.
-- Assessment start, answer-save and finalization use a separate transaction-scoped lock per activity and student. Answer saves check the last saved version. Grading and final status commit together. Expiry is processed by authorized attempt requests.
+- Assessment start, answer-save, flag and finalization share a transaction-scoped lock per activity and student. `ParticipationQuestion` validates supported question types, projects public fields and normalizes answer data. Answer saves check the last saved version. The flag mutation writes the requested Boolean independently. Grading and final status commit together. Authorized attempt requests process expiry.
 
 ## Coding judge
 
@@ -31,7 +31,7 @@ The pipeline is implemented in source and remains unfinished as an end-to-end fe
 
 ## Testing
 
-`Backend/Backend.Api.Tests/README.md` describes the database-free suite and the opt-in PostgreSQL suite. `Integration/WorkspaceApiFactory.cs` hosts the actual API and tests authenticate through JWT login. The integration suite uses an explicitly configured dedicated database, migrated schema and isolated fixtures. Coverage includes workspace and lesson reads, assignment access and submission modes, attachment privacy and failure recovery, and assessment authorization, timing, answer persistence, concurrent mutations, grading and result visibility. [PROJECT_STATUS.md](../../PROJECT_STATUS.md) records the latest reported results of 53 database-free and 115 PostgreSQL tests and distinguishes them from manual acceptance. This documentation review did not rerun the application test suites or exercise RabbitMQ/Docker.
+`Backend/Backend.Api.Tests/README.md` describes the database-free suite and the opt-in PostgreSQL suite. `Integration/WorkspaceApiFactory.cs` hosts the actual API and tests authenticate through JWT login. The integration suite uses an explicitly configured dedicated database, migrated schema and isolated fixtures. Coverage includes workspace and lesson reads, assignment access and submission modes, attachment privacy and failure recovery, and assessment authorization, timing, mixed answer persistence, flags, concurrent mutations, grading and result visibility. [PROJECT_STATUS.md](../../PROJECT_STATUS.md) records the latest reported results of 92 database-free and 124 PostgreSQL tests and distinguishes them from manual acceptance. This documentation review did not rerun the application test suites or exercise RabbitMQ/Docker.
 
 ## OpenAPI export
 
