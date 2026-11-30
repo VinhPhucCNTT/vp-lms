@@ -1,4 +1,5 @@
 using AutoMapper;
+using Backend.Api.Core.Authorization;
 using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
 using Backend.Api.Services.Common;
@@ -39,13 +40,9 @@ public class AssignmentService(
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var userId = _currentUserService.UserId;
-        return await db.Assignments
+        return await StudentAssignmentAccess.Query(db, userId)
             .AsNoTracking()
             .Where(a => a.ActivityId == activityId)
-            .Where(a => a.Activity.IsPublished)
-            .Where(a => db.Enrollments.Any(e =>
-                e.CourseId == a.Activity.Module.CourseId &&
-                e.UserId == userId))
             .Select(a => new AssignmentResponse(
                 _mapper.Map<ActivityDetailResponse>(a.Activity),
                 _mapper.Map<AssignmentInfo>(a)
@@ -58,12 +55,8 @@ public class AssignmentService(
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var userId = _currentUserService.UserId;
 
-        var assignments = await db.Assignments
+        var assignments = await StudentAssignmentAccess.Query(db, userId)
             .AsNoTracking()
-            .Where(a => a.Activity.IsPublished)
-            .Where(a => db.Enrollments.Any(e =>
-                e.CourseId == a.Activity.Module.CourseId &&
-                e.UserId == userId))
             .Include(a => a.Activity)
                 .ThenInclude(r => r.Module)
                     .ThenInclude(m => m.Course)

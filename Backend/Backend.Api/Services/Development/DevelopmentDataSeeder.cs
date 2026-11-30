@@ -23,6 +23,14 @@ public static class DevelopmentDataSeeder
     public const string StudentEmail = "dev.student@vp-lms.local";
     public const string StudentPassword = "Student123!";
 
+    private const string ProgrammingCourseTitle = "Introduction to Programming";
+    private const string LegacyWelcomeLesson =
+        "# Welcome to VP-LMS\n\nThis is the first lesson in the development course.";
+    private const string LegacyWelcomeFileInstructions =
+        "# Welcome Assignment\n\nUpload a short text or PDF file describing what you learned in the welcome lesson.";
+    private const string LegacyWelcomeBothInstructions =
+        "# Welcome Assignment\n\nWrite a short response, upload a text or PDF file, or do both to describe what you learned in the welcome lesson.";
+
     public static async Task SeedAsync(IServiceProvider services)
     {
         await using var scope = services.CreateAsyncScope();
@@ -68,7 +76,9 @@ public static class DevelopmentDataSeeder
 
         var course = await db.Courses
             .IgnoreQueryFilters()
-            .SingleOrDefaultAsync(x => x.Title == "Introduction to VP-LMS");
+            .Where(x => x.InstructorId == instructor.Id && x.Title == "Introduction to VP-LMS")
+            .OrderBy(x => x.IsDeleted).ThenBy(x => x.Id)
+            .FirstOrDefaultAsync();
 
         if (course is null)
         {
@@ -112,27 +122,23 @@ public static class DevelopmentDataSeeder
         // TEST COURSES
         await EnsureTestCoursesAsync(db, instructor.Id, departmentIds);
         await EnsureSampleCoursesAsync(db, instructor.Id, [.. departmentIds.Take(3)]);
-        await EnsureSampleCourseContentAsync(db);
-        await EnsureSampleEmptyLessonAsync(db);
-
-        // ENROLLMENTS
-        var enrollmentExists = await db.Enrollments
-            .IgnoreQueryFilters()
-            .AnyAsync(x => x.CourseId == course.Id && x.UserId == student.Id);
-
-        if (!enrollmentExists)
-        {
-            db.Enrollments.Add(new Enrollment
-            {
-                CourseId = course.Id,
-                UserId = student.Id,
-                Role = EnrollmentRole.Student
-            });
-        }
+        var now = DateTime.UtcNow;
+        await EnsureSampleCourseContentAsync(db, instructor.Id, student.Id, now);
+        if (course.IsDeleted)
+            return;
+        await EnsureStudentEnrollmentAsync(db, course.Id, student.Id);
 
         var module = await db.CourseModules
             .IgnoreQueryFilters()
-            .SingleOrDefaultAsync(x => x.CourseId == course.Id && x.OrderIndex == 0);
+            .Where(x => x.CourseId == course.Id && x.OrderIndex == 0)
+            .OrderBy(x => x.IsDeleted).ThenBy(x => x.Id)
+            .FirstOrDefaultAsync();
+
+        if (module?.IsDeleted == true)
+        {
+            await db.SaveChangesAsync();
+            return;
+        }
 
         if (module is null)
         {
@@ -150,7 +156,9 @@ public static class DevelopmentDataSeeder
 
         var activity = await db.CourseActivities
             .IgnoreQueryFilters()
-            .SingleOrDefaultAsync(x => x.ModuleId == module.Id && x.Type == ActivityType.Lesson && x.OrderIndex == 0);
+            .Where(x => x.ModuleId == module.Id && x.Type == ActivityType.Lesson && x.OrderIndex == 0)
+            .OrderBy(x => x.IsDeleted).ThenBy(x => x.Id)
+            .FirstOrDefaultAsync();
 
         if (activity is null)
         {
@@ -166,36 +174,23 @@ public static class DevelopmentDataSeeder
             await db.SaveChangesAsync();
         }
 
-        var lessonExists = await db.Lessons
-            .IgnoreQueryFilters()
-            .AnyAsync(x => x.ActivityId == activity.Id);
-
-        if (!lessonExists)
+        if (!activity.IsDeleted && activity.Title == "Welcome Lesson")
         {
-            db.Lessons.Add(new Lesson
-            {
-                ActivityId = activity.Id,
-                // ContentMarkdown = "#Welcome to VP-LMS\n\nThis is the first lesson in the development course."
-                ContentMarkdown = File.ReadAllText("markdown-sample-data.md")
-            });
-        }
-        else
-        {
-            var lesson = await db.Lessons
-                .IgnoreQueryFilters()
-                .FirstAsync(x => x.ActivityId == activity.Id);
-            lesson.ContentMarkdown = File.ReadAllText("markdown-sample-data.md");
-            db.Lessons.Update(lesson);
-
-            await db.SaveChangesAsync();
+            var lesson = await FindLessonFixtureAsync(db, activity.Id);
+            if (lesson is null)
+                db.Lessons.Add(new Lesson { ActivityId = activity.Id, ContentMarkdown = File.ReadAllText("markdown-sample-data.md") });
+            else if (!lesson.IsDeleted && lesson.ContentMarkdown == LegacyWelcomeLesson)
+                lesson.ContentMarkdown = File.ReadAllText("markdown-sample-data.md");
         }
 
         var assignmentActivity = await db.CourseActivities
             .IgnoreQueryFilters()
-            .SingleOrDefaultAsync(x =>
+            .Where(x =>
                 x.ModuleId == module.Id &&
                 x.Type == ActivityType.Assignment &&
-                x.OrderIndex == 2);
+                x.OrderIndex == 2)
+            .OrderBy(x => x.IsDeleted).ThenBy(x => x.Id)
+            .FirstOrDefaultAsync();
 
         if (assignmentActivity is null)
         {
@@ -211,23 +206,22 @@ public static class DevelopmentDataSeeder
             await db.SaveChangesAsync();
         }
 
-        var assignment = await db.Assignments
-            .IgnoreQueryFilters()
-            .SingleOrDefaultAsync(x => x.ActivityId == assignmentActivity.Id);
-
-        if (assignment is null)
+        if (assignmentActivity.Title == "Welcome Assignment")
         {
-            db.Assignments.Add(new Assignment
-            {
-                ActivityId = assignmentActivity.Id,
-                InstructionsMD = "# Welcome Assignment\n\nWrite a short response, upload a text or PDF file, or do both to describe what you learned in the welcome lesson.",
-                SubmissionType = SubmissionType.Both,
-                AllowedExtensions = [".txt", ".md", ".pdf"],
-                MaxFileSizeKb = 1024,
-                MaxFileCount = 2,
-                OpenDate = null,
-                CloseDate = DateTime.UtcNow.AddMonths(6)
-            });
+            await EnsureAssignmentFixtureAsync(db, assignmentActivity, SubmissionType.Both, 0, 240, now, """
+                ## Welcome Assignment
+
+                **Reflect** on your welcome lesson.
+
+                - Name one thing you learned.
+                - Explain how you would use `My Courses` to find it again.
+
+                ```text
+                My Courses → Welcome to the Course → Welcome Lesson
+                ```
+
+                Submit text, an attachment, or both.
+                """, LegacyWelcomeFileInstructions, LegacyWelcomeBothInstructions);
         }
 
         var assessmentActivity = await db.CourseActivities
@@ -447,7 +441,7 @@ public static class DevelopmentDataSeeder
             {
                 InstructorId = instructorId,
                 DepartmentId = departmentIds[0],
-                Title = "Introduction to Programming",
+                Title = ProgrammingCourseTitle,
                 Description = "Learn programming fundamentals, including variables, loops, conditionals, and functions.",
                 IsPublished = true,
                 EnrollmentOpen = true
@@ -645,9 +639,15 @@ public static class DevelopmentDataSeeder
 
         foreach (var course in courses)
         {
-            var existing = await db.Courses.FirstOrDefaultAsync(c => c.Title == course.Title);
+            var existing = await db.Courses.IgnoreQueryFilters()
+                .Where(c => c.InstructorId == instructorId && c.Title == course.Title)
+                .OrderBy(c => c.IsDeleted).ThenBy(c => c.Id)
+                .FirstOrDefaultAsync();
             if (existing is not null)
             {
+                if (existing.IsDeleted)
+                    continue;
+
                 existing.DepartmentId = course.DepartmentId;
                 existing.Description = course.Description;
                 existing.IsPublished = course.IsPublished;
@@ -663,10 +663,13 @@ public static class DevelopmentDataSeeder
         await db.SaveChangesAsync();
     }
 
-    private static async Task EnsureSampleCourseContentAsync(AppDbContext db)
+    private static async Task EnsureSampleCourseContentAsync(AppDbContext db, long instructorId, long studentId, DateTime now)
     {
-        var course = await db.Courses.SingleAsync(
-            c => c.Title == "Introduction to Programming");
+        var course = await db.Courses.SingleOrDefaultAsync(
+            c => c.InstructorId == instructorId && c.Title == ProgrammingCourseTitle);
+        if (course is null)
+            return;
+        await EnsureStudentEnrollmentAsync(db, course.Id, studentId);
 
         var moduleData = new (string Title, string Description)[]
         {
@@ -733,26 +736,36 @@ public static class DevelopmentDataSeeder
         ("Hello World", ActivityType.Problem),
         ("Print Your Name", ActivityType.Problem),
         ("Print Multiple Lines", ActivityType.Problem),
-        ("Your First Programming Assignment", ActivityType.Assignment)
+        ("Your First Programming Assignment", ActivityType.Assignment),
+        ("Explain a Program", ActivityType.Assignment),
+        ("Programming Reflection", ActivityType.Assignment),
+        ("Attach a Program Note", ActivityType.Assignment)
         };
 
         for (int i = 0; i < moduleData.Length; i++)
         {
             var data = moduleData[i];
 
-            var module = await db.CourseModules
-                .FirstOrDefaultAsync(m =>
-                    m.CourseId == course.Id &&
-                    m.Title == data.Title);
+            var module = await db.CourseModules.IgnoreQueryFilters()
+                .Where(m => m.CourseId == course.Id && m.Title == data.Title)
+                .OrderBy(m => m.IsDeleted).ThenBy(m => m.Id)
+                .FirstOrDefaultAsync();
+
+            if (module?.IsDeleted == true)
+                continue;
 
             if (module is null)
             {
+                var activeModules = db.CourseModules.Where(m => m.CourseId == course.Id);
+                var order = await activeModules.AnyAsync(m => m.OrderIndex == i)
+                    ? (await activeModules.MaxAsync(m => m.OrderIndex)) + 1
+                    : i;
                 module = new CourseModule
                 {
                     CourseId = course.Id,
                     Title = data.Title,
                     Description = data.Description,
-                    OrderIndex = i,
+                    OrderIndex = order,
                     IsPublished = true
                 };
 
@@ -768,60 +781,222 @@ public static class DevelopmentDataSeeder
                 ($"{data.Title} Practice", ActivityType.Problem)
                 };
 
+            var existingActivities = await db.CourseActivities.IgnoreQueryFilters()
+                .Where(a => a.ModuleId == module.Id)
+                .OrderBy(a => a.IsDeleted).ThenBy(a => a.Id)
+                .ToListAsync();
+            var usedOrders = existingActivities.Select(a => a.OrderIndex).ToHashSet();
             for (int j = 0; j < activities.Length; j++)
             {
                 var activityData = activities[j];
 
-                var exists = await db.CourseActivities
-                    .AnyAsync(a =>
-                        a.ModuleId == module.Id &&
-                        a.Title == activityData.Title);
-
-                if (exists)
+                if (existingActivities.Any(a => a.Title == activityData.Title))
                     continue;
 
-                db.CourseActivities.Add(new CourseActivity
+                var order = usedOrders.Contains(j) ? usedOrders.Max() + 1 : j;
+                var activity = new CourseActivity
                 {
                     ModuleId = module.Id,
                     Title = activityData.Title,
                     Type = activityData.Type,
-                    OrderIndex = j,
+                    OrderIndex = order,
                     IsPublished = true
-                });
+                };
+                db.CourseActivities.Add(activity);
+                existingActivities.Add(activity);
+                usedOrders.Add(order);
             }
 
             await db.SaveChangesAsync();
+            if (i == 0)
+                await EnsureProgrammingFixturesAsync(db, existingActivities, now);
+        }
+        await db.SaveChangesAsync();
+    }
+
+    private static async Task EnsureStudentEnrollmentAsync(AppDbContext db, long courseId, long studentId)
+    {
+        var enrollment = await db.Enrollments.IgnoreQueryFilters()
+            .Where(e => e.CourseId == courseId && e.UserId == studentId)
+            .OrderBy(e => e.IsDeleted).ThenByDescending(e => e.Id)
+            .FirstOrDefaultAsync();
+        if (enrollment is null)
+            db.Enrollments.Add(new Enrollment { CourseId = courseId, UserId = studentId, Role = EnrollmentRole.Student });
+        else if (enrollment.IsDeleted)
+        {
+            enrollment.IsDeleted = false;
+            enrollment.DeletedAt = null;
         }
     }
 
-    private static async Task EnsureSampleEmptyLessonAsync(AppDbContext db)
+    private static async Task EnsureProgrammingFixturesAsync(AppDbContext db, List<CourseActivity> activities, DateTime now)
     {
-        var moduleId = (await db.CourseModules
-            .SingleAsync(m =>
-                m.Course.Title == "Introduction to Programming" &&
-                m.Title == "Getting Started with Programming")
-            ).Id;
+        (string Title, string Markdown)[] lessonFixtures =
+        [
+            ("What Is Programming?", ""),
+            ("How Computers Execute Programs", """
+                ## From source code to output
 
-        var activities = await db.CourseActivities
-            .Where(a => a.ModuleId == moduleId && a.Type == ActivityType.Lesson)
-            .ToListAsync();
+                A **runtime** executes instructions. Predict what `Console.WriteLine` will show.
 
-        foreach (var activity in activities)
+                ```csharp
+                Console.WriteLine(2 + 3);
+                ```
+                """),
+            ("Introduction to Programming Languages", """
+                ## One idea, two languages
+
+                Both C# and Python can print a message.
+
+                1. Compare `Console.WriteLine` and `print`.
+                2. Find the **string literal** in each example.
+
+                ```python
+                print("Hello from Python")
+                ```
+                """),
+            ("Setting Up Your Development Environment", ""),
+            ("Writing Your First Program", """
+                ## Say hello from C#
+
+                Change the **message**, run the program, and compare the output with your prediction.
+
+                ```csharp
+                var message = "Hello, programmer!";
+                Console.WriteLine(message);
+                ```
+                """),
+            ("Understanding Program Structure", ""),
+            ("Comments and Code Readability", "")
+        ];
+
+        foreach (var (title, markdown) in lessonFixtures)
         {
-            var lesson = await db.Lessons.
-                FirstOrDefaultAsync(l => l.ActivityId == activity.Id);
-            if (lesson is not null)
+            var activity = activities.FirstOrDefault(a => !a.IsDeleted && a.Type == ActivityType.Lesson && a.Title == title);
+            if (activity is null)
                 continue;
 
-            lesson = new Lesson
-            {
-                ActivityId = activity.Id,
-                ContentMarkdown = ""
-            };
-
-            db.Lessons.Add(lesson);
+            var lesson = await FindLessonFixtureAsync(db, activity.Id);
+            if (lesson is null)
+                db.Lessons.Add(new Lesson { ActivityId = activity.Id, ContentMarkdown = markdown });
+            else if (!lesson.IsDeleted && lesson.ContentMarkdown.Length == 0)
+                lesson.ContentMarkdown = markdown;
         }
 
-        await db.SaveChangesAsync();
+        (string Title, SubmissionType Type, int Min, int Max, string Markdown)[] assignmentFixtures =
+        [
+            ("Your First Programming Assignment", SubmissionType.Text, 12, 160, """
+                ## Predict the greeting
+
+                Write a **text response** explaining what this program prints.
+
+                - Identify the value stored in `message`.
+                - Describe what changes when you edit the string.
+
+                ```csharp
+                var message = "Hello, world!";
+                Console.WriteLine(message);
+                ```
+                """),
+            ("Explain a Program", SubmissionType.Text, 20, 180, """
+                ## Trace a calculation
+
+                Describe the calculation in **your own words**.
+
+                1. Name the values used to compute `total`.
+                2. State the program's output.
+
+                ```csharp
+                var total = 2 + 3;
+                Console.WriteLine(total);
+                ```
+                """),
+            ("Programming Reflection", SubmissionType.Both, 0, 200, """
+                ## Reflect on your first program
+
+                Share one **observation** using text, an attachment, or both.
+
+                - Describe one change you made.
+                - Mention how you checked the output of `Console.WriteLine`.
+
+                ```csharp
+                Console.WriteLine("My first program");
+                ```
+                """),
+            ("Attach a Program Note", SubmissionType.Both, 0, 160, """
+                ## Share a run note
+
+                Make a **short record** of a program run.
+
+                - Include the command you ran, such as `dotnet run`.
+                - Record what appeared in the terminal.
+
+                ```text
+                dotnet run
+                Hello, programmer!
+                ```
+
+                Submit your note as text, an attachment, or both.
+                """)
+        ];
+
+        foreach (var (title, type, min, max, markdown) in assignmentFixtures)
+        {
+            var activity = activities.FirstOrDefault(a => !a.IsDeleted && a.Type == ActivityType.Assignment && a.Title == title);
+            if (activity is not null)
+                await EnsureAssignmentFixtureAsync(db, activity, type, min, max, now, markdown);
+        }
+    }
+
+    private static Task<Lesson?> FindLessonFixtureAsync(AppDbContext db, long activityId) =>
+        db.Lessons.IgnoreQueryFilters()
+            .Where(l => l.ActivityId == activityId)
+            .OrderBy(l => l.IsDeleted).ThenBy(l => l.Id)
+            .FirstOrDefaultAsync();
+
+    private static async Task EnsureAssignmentFixtureAsync(AppDbContext db, CourseActivity activity,
+        SubmissionType type, int min, int max, DateTime now, string markdown, params string[] legacyInstructions)
+    {
+        if (activity.IsDeleted)
+            return;
+
+        var assignment = await db.Assignments.IgnoreQueryFilters()
+            .Where(a => a.ActivityId == activity.Id)
+            .OrderBy(a => a.IsDeleted).ThenBy(a => a.Id)
+            .FirstOrDefaultAsync();
+        if (assignment is null)
+        {
+            db.Assignments.Add(new Assignment
+            {
+                ActivityId = activity.Id,
+                InstructionsMD = markdown,
+                SubmissionType = type,
+                MinTextLength = min,
+                MaxTextLength = max,
+                AllowedExtensions = type == SubmissionType.Both ? [".txt", ".md", ".pdf"] : null,
+                MaxFileSizeKb = type == SubmissionType.Both ? 1024 : 0,
+                MaxFileCount = type == SubmissionType.Both ? 2 : null,
+                OpenDate = now.AddDays(-1),
+                CloseDate = now.AddMonths(6)
+            });
+            return;
+        }
+        if (assignment.IsDeleted)
+            return;
+
+        if (legacyInstructions.Contains(assignment.InstructionsMD))
+        {
+            assignment.InstructionsMD = markdown;
+            assignment.SubmissionType = type;
+            assignment.MinTextLength = min;
+            assignment.MaxTextLength = max;
+        }
+        if (assignment.InstructionsMD != markdown)
+            return;
+
+        // Keep live windows stable. Refresh only missing or expired dates on known fixtures.
+        assignment.OpenDate ??= now.AddDays(-1);
+        if (assignment.CloseDate is null || assignment.CloseDate <= now)
+            assignment.CloseDate = now.AddMonths(6);
     }
 }

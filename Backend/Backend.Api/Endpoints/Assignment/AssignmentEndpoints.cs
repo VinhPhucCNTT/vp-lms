@@ -4,6 +4,7 @@ using Backend.Api.Core.Types;
 using Backend.Api.Services.Content;
 using Backend.Api.Services.Courses;
 using Backend.Api.Services.Submissions;
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Sqids;
 
@@ -126,7 +127,9 @@ public static class AssignmentEndpoints
 
         var validationResult = await submissionService.ValidateFileAsync(decoded[0], file, ct);
         if (!validationResult.IsSuccess)
-            return TypedResults.BadRequest($"ValidationError: {validationResult.Error!.Type}: {validationResult.Error.Message}");
+            return validationResult.Error!.Code == "notfound"
+                ? TypedResults.NotFound()
+                : TypedResults.BadRequest($"ValidationError: {validationResult.Error.Type}: {validationResult.Error.Message}");
 
         var result = await submissionService.UploadFileAsync(validationResult.Value!, file, ct);
         if (!result.IsSuccess)
@@ -135,15 +138,26 @@ public static class AssignmentEndpoints
         return TypedResults.Ok(result.Value);
     }
 
-        private static async
+    private static async
         Task<Results<Ok<SubmissionDetailResponse>, BadRequest<string>, NotFound<string>>>
         HandleSubmit(
             string activityId,
             SubmissionRequest request,
             SqidsEncoder<long> sqidsEncoder,
             ISubmissionService submissionService,
+            HttpContext context,
+            IAntiforgery antiforgery,
             CancellationToken ct)
     {
+        try
+        {
+            await antiforgery.ValidateRequestAsync(context);
+        }
+        catch (AntiforgeryValidationException)
+        {
+            return TypedResults.BadRequest("Antiforgery validation failed.");
+        }
+
         var decoded = sqidsEncoder.Decode(activityId);
         if (decoded.Count != 1)
             return TypedResults.BadRequest("Invalid assignment id.");

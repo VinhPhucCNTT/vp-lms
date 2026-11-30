@@ -1,4 +1,5 @@
 using AutoMapper;
+using Backend.Api.Core.Authorization;
 using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
 using Backend.Api.Services.Common;
@@ -343,11 +344,19 @@ public class SubmissionService(
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var userId = _currentUserService.UserId;
 
-        var submission = await db.AssignmentSubmissions.FirstOrDefaultAsync(
-            s => s.Assignment.ActivityId == activityId && s.UserId == userId,
-            ct);
-        if (submission is null) return false;
-        if (!await CanStudentAccessAsync(db, activityId, userId, ct))
+        var assignment = await GetStudentAssignmentAsync(db, activityId, ct);
+        if (assignment is null)
+            return false;
+
+        // Preserve the existing removal window and restriction on graded work.
+        var currentDate = DateTime.Now;
+        if (assignment.OpenDate is not null && currentDate < assignment.OpenDate ||
+            assignment.CloseDate is not null && currentDate > assignment.CloseDate)
+            return false;
+
+        var submission = await db.AssignmentSubmissions.Include(s => s.Grade).FirstOrDefaultAsync(
+            s => s.AssignmentId == assignment.Id && s.UserId == userId, ct);
+        if (submission is null || submission.Grade is not null)
             return false;
 
         var files = await db.AssignmentFiles.Where(f => f.SubmissionId == submission.Id).ToListAsync(ct);
@@ -418,41 +427,13 @@ public class SubmissionService(
         return submission;
     }
 
-    private static async Task<bool> CanStudentAccessAsync(AppDbContext db, long activityId, long userId, CancellationToken ct = default)
-    {
-        var assignment = await db.Assignments.FirstOrDefaultAsync(a => a.ActivityId == activityId, ct);
-
-        if (assignment is null)
-            return false;
-
-        var currentDate = DateTime.Now;
-        if (assignment.OpenDate is not null && currentDate < assignment.OpenDate)
-            return false;
-        if (assignment.CloseDate is not null && currentDate > assignment.CloseDate)
-            return false;
-
-        var submission = await db.AssignmentSubmissions.FirstOrDefaultAsync(s => s.AssignmentId == assignment.Id && s.UserId == userId, ct);
-        if (submission is null) return false;
-        if (await db.AssignmentGrades.AsNoTracking().AnyAsync(g => g.SubmissionId == submission.Id, ct))
-            return false;
-
-        return true;
-    }
-
     private async Task<Assignment?> GetStudentAssignmentAsync(
         AppDbContext db,
         long activityId,
         CancellationToken ct)
     {
-        var userId = _currentUserService.UserId;
-        return await db.Assignments
-            .Include(a => a.Activity)
-                .ThenInclude(r => r.Module)
-            .Where(a => a.ActivityId == activityId && a.Activity.IsPublished)
-            .Where(a => db.Enrollments.Any(e =>
-                e.CourseId == a.Activity.Module.CourseId &&
-                e.UserId == userId))
-            .FirstOrDefaultAsync(ct);
+        return await StudentAssignmentAccess.Query(db, _currentUserService.UserId)
+            .FirstOrDefaultAsync(a => a.ActivityId == activityId, ct);
     }
 
     private static string? ValidateAvailability(Assignment assignment)
