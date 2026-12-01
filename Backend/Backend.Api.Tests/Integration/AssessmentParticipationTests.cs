@@ -834,6 +834,145 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
         await AssertNoAttemptAsync(assessment.Id);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GroupedAttemptsCaptureOneDrawAndKeepItAcrossEditsAndRetakes(bool showResults)
+    {
+        await using var data = new WorkspaceData(api);
+        var assessment = await SeedAsync(data, showResults: showResults, mixed: true, maxAttempts: 2, password: "Group test");
+        await using var db = await api.OpenDbAsync();
+        var groups = await AddGroupsAsync(db, assessment.Id);
+        using var student = await data.LoginAsync(data.Student);
+        using var otherTab = await data.LoginAsync(data.Student);
+        var token = await TokenAsync(student);
+        var otherToken = await TokenAsync(otherTab);
+        var url = Url(assessment.ActivityId);
+        for (var i = 0; i < 2; i++)
+        {
+            var metadata = (await student.GetFromJsonAsync<AssessmentResponse>(url))!;
+            Assert.Equal(4, metadata.QuestionCount);
+            Assert.Equal(10, metadata.AvailablePoints);
+            Assert.Null(metadata.ParticipationUnavailableReason);
+            Assert.True(metadata.PasswordRequired);
+            var list = Assert.Single((await student.GetFromJsonAsync<AssessmentListResponse[]>(ListUrl))!);
+            Assert.Equal(4, list.QuestionCount);
+            Assert.Equal(10, list.AvailablePoints);
+        }
+        await ExpectAsync(PostAsync(student, url + "/start", token), HttpStatusCode.BadRequest);
+        await AssertNoAttemptAsync(assessment.Id);
+        var starts = await Task.WhenAll(
+            SuccessAsync<AssessmentAttemptResponse>(StartRequestAsync(student, url, token, "Group test")),
+            SuccessAsync<AssessmentAttemptResponse>(StartRequestAsync(otherTab, url, otherToken, "Group test")));
+        Assert.Equal(starts[0].AssessmentAttemptSqid, starts[1].AssessmentAttemptSqid);
+        var firstId = starts[0].AssessmentAttemptSqid;
+        var attempt = AttemptUrl(url, firstId);
+        var active = await ReadAsync(student, attempt);
+        Assert.Equal(new[] { 2m, 2m, 3m, 3m }, active.Questions.Select(q => q.Points));
+        var captured = await db.AttemptQuestions.AsNoTracking().Where(q => q.Attempt.AssessmentId == assessment.Id)
+            .Include(q => q.AssessmentQuestion).OrderBy(q => q.OrderIndex).ToListAsync();
+        Assert.Equal(4, captured.Select(q => q.AssessmentQuestionId).Distinct().Count());
+        Assert.Equal(new long?[] { groups[0].Id, groups[0].Id, groups[1].Id, groups[1].Id },
+            captured.Select(q => q.AssessmentQuestion.GroupId));
+        for (var index = 0; index < captured.Count; index++)
+        {
+            var source = captured[index].AssessmentQuestion;
+            var answer = source.QuestionType switch
+            {
+                QuestionType.MultipleChoice => ChoiceOne,
+                QuestionType.MultipleSelect => """{"selectedOptionIds":["one","three"]}""",
+                _ => JsonSerializer.Serialize(new
+                {
+                    text = source.QuestionData.RootElement.EnumerateObject()
+                        .Single(p => p.Name.Equals("acceptedAnswers", StringComparison.OrdinalIgnoreCase)).Value[0].GetString()
+                })
+            };
+            await ExpectAsync(PostAsync(student, AnswerUrl(attempt, active.Questions[index].AttemptQuestionSqid), token, answer), HttpStatusCode.OK);
+        }
+        var flagged = active.Questions[0].AttemptQuestionSqid;
+        await ExpectAsync(FlagAsync(student, attempt, flagged, token, true), HttpStatusCode.OK);
+        groups[0].DrawCount = 1;
+        groups[0].PointsPerQuestion = 4;
+        groups[0].OrderIndex = 2;
+        await db.SaveChangesAsync();
+        Assert.Equal(firstId, (await StartAsync(otherTab, url, otherToken)).AssessmentAttemptSqid);
+        var restored = await ReadAsync(otherTab, attempt);
+        Assert.Equal(active.Questions.Select(q => (q.AttemptQuestionSqid, q.Points)),
+            restored.Questions.Select(q => (q.AttemptQuestionSqid, q.Points)));
+        Assert.True(restored.Questions[0].IsFlagged);
+        Assert.All(restored.Questions, q => Assert.NotNull(q.AnswerData));
+        var final = await SuccessAsync<AssessmentAttemptDetailResponse>(PostAsync(student, attempt + "/submit", token));
+        Assert.Equal(showResults ? new AssessmentAggregateResult(4, 4, 10, 10, 10) : null, final.Result);
+        Assert.Empty(final.Questions);
+        Assert.Equal(final.Result, (await SuccessAsync<AssessmentAttemptDetailResponse>(PostAsync(student, attempt + "/submit", token))).Result);
+        var retake = await SuccessAsync<AssessmentAttemptResponse>(StartRequestAsync(student, url, token, "Group test", firstId));
+        var retakeUrl = AttemptUrl(url, retake.AssessmentAttemptSqid);
+        var drawnAgain = await ReadAsync(student, retakeUrl);
+        Assert.Equal(new[] { 3m, 3m, 4m }, drawnAgain.Questions.Select(q => q.Points));
+        var selected = await db.AttemptQuestions.Where(q => q.Attempt.AssessmentId == assessment.Id && q.Attempt.AttemptNumber == 2)
+            .FirstAsync();
+        await db.AssessmentQuestions.Where(q => q.Id == selected.AssessmentQuestionId)
+            .ExecuteUpdateAsync(update => update.SetProperty(q => q.IsDeleted, true));
+        await ExpectAsync(student.GetAsync(retakeUrl), HttpStatusCode.BadRequest);
+        await ExpectAsync(PostAsync(student, retakeUrl + "/submit", token), HttpStatusCode.BadRequest);
+        Assert.Equal(final.Result, (await ReadAsync(student, attempt)).Result);
+    }
+
+    [Theory]
+    [InlineData("pool")]
+    [InlineData("deleted candidate")]
+    [InlineData("deleted group")]
+    [InlineData("unassigned")]
+    public async Task InvalidGroupedPoolsAreUnavailableAndDoNotConsumeAnAttempt(string problem)
+    {
+        await using var data = new WorkspaceData(api);
+        var assessment = await SeedAsync(data, mixed: true);
+        await using var db = await api.OpenDbAsync();
+        var groups = await AddGroupsAsync(db, assessment.Id);
+        var source = groups[0].Questions.First();
+        switch (problem)
+        {
+            case "pool": source.QuestionType = QuestionType.TrueFalse; groups[0].DrawCount = 1; break;
+            case "deleted candidate": source.IsDeleted = true; break;
+            case "deleted group": groups[0].IsDeleted = true; break;
+            case "unassigned": source.GroupId = null; break;
+        }
+        await db.SaveChangesAsync();
+        using var student = await data.LoginAsync(data.Student);
+        var url = Url(assessment.ActivityId);
+        Assert.NotNull((await student.GetFromJsonAsync<AssessmentResponse>(url))!.ParticipationUnavailableReason);
+        await ExpectAsync(PostAsync(student, url + "/start", await TokenAsync(student)), HttpStatusCode.BadRequest);
+        await AssertNoAttemptAsync(assessment.Id);
+    }
+
+    [Fact]
+    public async Task GroupMembershipCannotReferenceAnotherAssessment()
+    {
+        await using var data = new WorkspaceData(api);
+        await using var other = new WorkspaceData(api);
+        var first = await SeedAsync(data);
+        var second = await SeedAsync(other, mixed: true);
+        await using var db = await api.OpenDbAsync();
+        var groups = await AddGroupsAsync(db, second.Id);
+        await Assert.ThrowsAsync<Npgsql.PostgresException>(() => db.AssessmentQuestions
+            .Where(q => q.AssessmentId == first.Id)
+            .ExecuteUpdateAsync(update => update.SetProperty(q => q.GroupId, groups[0].Id)));
+    }
+
+    private static async Task<AssessmentQuestionGroup[]> AddGroupsAsync(Backend.Persistence.Data.AppDbContext db, long assessmentId)
+    {
+        var questions = await db.AssessmentQuestions.Where(q => q.AssessmentId == assessmentId)
+            .OrderBy(q => q.OrderIndex).ToListAsync();
+        var groups = Enumerable.Range(0, 2).Select(index => new AssessmentQuestionGroup
+        {
+            AssessmentId = assessmentId, OrderIndex = index, DrawCount = 2, PointsPerQuestion = index + 2,
+            Questions = questions.Skip(index * 2).Take(2).ToList()
+        }).ToArray();
+        db.AssessmentQuestionGroups.AddRange(groups);
+        await db.SaveChangesAsync();
+        return groups;
+    }
+
     private async Task<Assessment> SeedAsync(WorkspaceData data, bool showResults = true,
         bool enrollPeer = false, string? reason = null, bool mixed = false, int maxAttempts = 1,
         string? password = null, bool separateActivity = false)

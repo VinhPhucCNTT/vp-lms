@@ -117,6 +117,10 @@ namespace Backend.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("deleted_at");
 
+                    b.Property<long?>("GroupId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("group_id");
+
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("boolean")
                         .HasColumnName("is_deleted");
@@ -157,12 +161,75 @@ namespace Backend.Persistence.Migrations
                     b.HasIndex("QuestionId")
                         .HasDatabaseName("ix_assessment_questions_question_id");
 
+                    b.HasIndex("AssessmentId", "GroupId")
+                        .HasDatabaseName("ix_assessment_questions_assessment_id_group_id");
+
                     b.HasIndex("AssessmentId", "OrderIndex")
                         .IsUnique()
                         .HasDatabaseName("ix_assessment_questions_assessment_id_order_index")
                         .HasFilter("is_deleted = false");
 
                     b.ToTable("assessment_questions", (string)null);
+                });
+
+            modelBuilder.Entity("Backend.Persistence.Entities.Assessments.AssessmentQuestionGroup", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<long>("AssessmentId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("assessment_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<int>("DrawCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("draw_count");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_deleted");
+
+                    b.Property<int>("OrderIndex")
+                        .HasColumnType("integer")
+                        .HasColumnName("order_index");
+
+                    b.Property<decimal>("PointsPerQuestion")
+                        .HasColumnType("numeric")
+                        .HasColumnName("points_per_question");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id")
+                        .HasName("pk_assessment_question_groups");
+
+                    b.HasAlternateKey("AssessmentId", "Id")
+                        .HasName("ak_assessment_question_groups_assessment_id_id");
+
+                    b.HasIndex("AssessmentId", "OrderIndex")
+                        .IsUnique()
+                        .HasDatabaseName("ix_assessment_question_groups_assessment_id_order_index")
+                        .HasFilter("is_deleted = false");
+
+                    b.ToTable("assessment_question_groups", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_assessment_groups_draw_count", "draw_count > 0");
+
+                            t.HasCheckConstraint("ck_assessment_groups_points", "points_per_question > 0 AND points_per_question <= 999.99 AND points_per_question = round(points_per_question, 2)");
+                        });
                 });
 
             modelBuilder.Entity("Backend.Persistence.Entities.Assessments.AttemptAnswer", b =>
@@ -1868,9 +1935,30 @@ namespace Backend.Persistence.Migrations
                         .HasForeignKey("QuestionId")
                         .HasConstraintName("fk_assessment_questions_questions_question_id");
 
+                    b.HasOne("Backend.Persistence.Entities.Assessments.AssessmentQuestionGroup", "Group")
+                        .WithMany("Questions")
+                        .HasForeignKey("AssessmentId", "GroupId")
+                        .HasPrincipalKey("AssessmentId", "Id")
+                        .OnDelete(DeleteBehavior.ClientNoAction)
+                        .HasConstraintName("fk_assessment_questions_assessment_question_groups_assessment_");
+
                     b.Navigation("Assessment");
 
+                    b.Navigation("Group");
+
                     b.Navigation("Question");
+                });
+
+            modelBuilder.Entity("Backend.Persistence.Entities.Assessments.AssessmentQuestionGroup", b =>
+                {
+                    b.HasOne("Backend.Persistence.Entities.Content.Assessment", "Assessment")
+                        .WithMany("QuestionGroups")
+                        .HasForeignKey("AssessmentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_assessment_question_groups_assessments_assessment_id");
+
+                    b.Navigation("Assessment");
                 });
 
             modelBuilder.Entity("Backend.Persistence.Entities.Assessments.AttemptAnswer", b =>
@@ -2345,6 +2433,11 @@ namespace Backend.Persistence.Migrations
                     b.Navigation("Answers");
                 });
 
+            modelBuilder.Entity("Backend.Persistence.Entities.Assessments.AssessmentQuestionGroup", b =>
+                {
+                    b.Navigation("Questions");
+                });
+
             modelBuilder.Entity("Backend.Persistence.Entities.Assessments.AttemptQuestion", b =>
                 {
                     b.Navigation("Answer");
@@ -2370,6 +2463,8 @@ namespace Backend.Persistence.Migrations
             modelBuilder.Entity("Backend.Persistence.Entities.Content.Assessment", b =>
                 {
                     b.Navigation("Attempts");
+
+                    b.Navigation("QuestionGroups");
 
                     b.Navigation("Questions");
                 });

@@ -46,6 +46,7 @@ export interface AssessmentDetailDto {
   activityInfo: AssessmentResourceInfoDto;
   info: AssessmentInfoDto;
   attemptsUsed: number;
+  questionCount: number;
   latestAttemptStatus: string | null;
   latestAttemptSqid: string | null;
   participationUnavailableReason: string | null;

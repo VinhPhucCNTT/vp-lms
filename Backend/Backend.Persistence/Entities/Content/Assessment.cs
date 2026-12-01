@@ -29,5 +29,6 @@ public class Assessment : BaseEntity, ISoftDeletable
     // Navigation properties
     public CourseActivity Activity { get; set; } = default!;
     public ICollection<AssessmentQuestion> Questions { get; set; } = [];
+    public ICollection<AssessmentQuestionGroup> QuestionGroups { get; set; } = [];
     public ICollection<AssessmentAttempt> Attempts { get; set; } = [];
 }

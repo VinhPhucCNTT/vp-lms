@@ -108,6 +108,7 @@ export function StudentAssessmentOverview({ activityId, assessmentReturn }: {
         <div className="flex flex-wrap gap-4 text-sm text-muted-foreground">
           <span className="flex items-center gap-1.5"><ClockIcon className="size-4" />{info.timeLimitMinutes === null ? "Untimed" : `${info.timeLimitMinutes} min`}</span>
           <span className="flex items-center gap-1.5"><ZapIcon className="size-4" />{data.attemptsUsed}/{info.maxAttempts} attempts used</span>
+          {data.questionCount > 0 && <span>{data.questionCount} {data.questionCount === 1 ? "question" : "questions"}</span>}
           {info.availableUntil && <span className="flex items-center gap-1.5"><CalendarIcon className="size-4" />Start by {new Date(info.availableUntil).toLocaleString()}</span>}
           {data.passwordRequired && <span>Password required for new attempts</span>}
         </div>

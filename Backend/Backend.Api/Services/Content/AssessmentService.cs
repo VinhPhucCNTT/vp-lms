@@ -68,7 +68,7 @@ public class AssessmentService(
         var attempts = await OwnAttempts(db, assessment.Id, userId).ToListAsync(ct);
         var latest = attempts.FirstOrDefault();
         var latestCompleted = attempts.FirstOrDefault(a => a.Status != AssessmentAttemptStatus.InProgress);
-        var unavailable = await GetUnavailableReasonAsync(db, assessment, latest, ct);
+        var participation = await GetParticipationAsync(db, assessment, latest, ct);
         return new AssessmentResponse(
             _mapper.Map<ActivityDetailResponse>(assessment.Activity) with
                 { Id = _sqidsEncoder.Encode(assessment.ActivityId) },
@@ -76,9 +76,10 @@ public class AssessmentService(
                 attempts.Count,
                 latest?.Status.ToString(),
                 latest is null ? null : _sqidsEncoder.Encode(latest.Id),
-                unavailable,
+                participation.Unavailable,
                 AssessmentPassword.IsConfigured(assessment),
-                latestCompleted is null ? null : _sqidsEncoder.Encode(latestCompleted.Id));
+                latestCompleted is null ? null : _sqidsEncoder.Encode(latestCompleted.Id),
+                participation.Count, participation.Points);
     }
 
     public async Task<List<AssessmentListResponse>> QueryAsync(CancellationToken ct = default)
@@ -94,8 +95,6 @@ public class AssessmentService(
         var result = new List<AssessmentListResponse>(assessments.Count);
         foreach (var assessment in assessments)
         {
-            var questionCount = await db.AssessmentQuestions
-                .CountAsync(x => x.AssessmentId == assessment.Id, ct);
             var attempts = await OwnAttempts(db, assessment.Id, userId).ToListAsync(ct);
             var best = assessment.ShowResults ? attempts
                 .Where(a => a.Status != AssessmentAttemptStatus.InProgress && a.TotalScore.HasValue)
@@ -104,18 +103,20 @@ public class AssessmentService(
                 .Where(q => q.AttemptId == best.Id).SumAsync(q => q.Points, ct);
             var latestAttempt = attempts.FirstOrDefault();
             var latestCompleted = attempts.FirstOrDefault(a => a.Status != AssessmentAttemptStatus.InProgress);
+            var participation = await GetParticipationAsync(db, assessment, latestAttempt, ct);
 
             result.Add(new AssessmentListResponse(
                 _mapper.Map<ActivityResponse>(assessment.Activity),
                 ToInfo(assessment),
-                questionCount,
+                participation.Count,
                 attempts.Count,
                 best?.TotalScore,
                 bestMaxScore,
                 latestAttempt?.Status.ToString(),
                 latestAttempt is null ? null : _sqidsEncoder.Encode(latestAttempt.Id),
-                await GetUnavailableReasonAsync(db, assessment, latestAttempt, ct),
-                AssessmentPassword.IsConfigured(assessment), latestCompleted is null ? null : _sqidsEncoder.Encode(latestCompleted.Id)));
+                participation.Unavailable,
+                AssessmentPassword.IsConfigured(assessment), latestCompleted is null ? null : _sqidsEncoder.Encode(latestCompleted.Id),
+                participation.Points));
         }
 
         return result;
@@ -126,7 +127,7 @@ public class AssessmentService(
             .Where(a => a.AssessmentId == assessmentId && a.StudentId == studentId)
             .OrderByDescending(a => a.AttemptNumber);
 
-    private async Task<string?> GetUnavailableReasonAsync(AppDbContext db, Assessment assessment,
+    private async Task<(int Count, decimal? Points, string? Unavailable)> GetParticipationAsync(AppDbContext db, Assessment assessment,
         AssessmentAttempt? latest, CancellationToken ct)
     {
         if (latest?.Status == AssessmentAttemptStatus.InProgress)
@@ -134,11 +135,12 @@ public class AssessmentService(
             var active = await db.AssessmentAttempts
                 .Include(a => a.Questions)
                 .SingleOrDefaultAsync(a => a.Id == latest.Id, ct);
-            return active is not null && await AssessmentAttemptService.CanParticipateAsync(db, active, ct)
-                ? null : "This attempt contains a question that is no longer available or valid.";
+            var valid = active is not null && await AssessmentAttemptService.CanParticipateAsync(db, active, ct);
+            return (active?.Questions.Count ?? 0, active?.Questions.Sum(q => q.Points),
+                valid ? null : "This attempt contains a question that is no longer available or valid.");
         }
-        var questions = await selection.SelectForAttemptAsync(db, assessment.Id, ct);
-        return questions.Error?.Message;
+        var plan = await selection.GetPlanAsync(db, assessment.Id, ct);
+        return (plan.Value?.QuestionCount ?? 0, plan.Value?.AvailablePoints, plan.Error?.Message);
     }
 
     private static AssessmentInfo ToInfo(Assessment assessment) => new(

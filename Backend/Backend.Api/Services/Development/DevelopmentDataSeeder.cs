@@ -26,6 +26,7 @@ public static class DevelopmentDataSeeder
 
     private const string ProgrammingCourseTitle = "Introduction to Programming";
     private const string ProtectedAssessmentTitle = "Password-Protected Programming Check";
+    private const string GroupedAssessmentTitle = "Grouped Programming Check";
     private const string DevelopmentAssessmentPassword = "CodeLab-7C1!";
     private const string LegacyWelcomeLesson =
         "# Welcome to VP-LMS\n\nThis is the first lesson in the development course.";
@@ -750,7 +751,8 @@ public static class DevelopmentDataSeeder
         ("Programming Check with Hidden Results", ActivityType.Assessment),
         ("Programming Mixed Questions", ActivityType.Assessment),
         ("Timed Mixed Questions with Hidden Results", ActivityType.Assessment),
-        (ProtectedAssessmentTitle, ActivityType.Assessment)
+        (ProtectedAssessmentTitle, ActivityType.Assessment),
+        (GroupedAssessmentTitle, ActivityType.Assessment)
         };
 
         for (int i = 0; i < moduleData.Length; i++)
@@ -858,6 +860,17 @@ public static class DevelopmentDataSeeder
                 Choice("Which symbol ends a C# statement?", 2, ";", ":", ","),
                 MultiSelect("Select both C# loop keywords.", 3, ("while", true), ("else", false), ("for", true)),
                 ShortText("Name the C# keyword that exits a loop immediately.", 5, true, "break")
+            ]),
+            (GroupedAssessmentTitle, "Four questions drawn from two programming pools.", 10, true,
+            [
+                Choice("What is 2 + 3?", 1, "5", "6", "23"),
+                ShortText("Name the C# Boolean type.", 1, false, "bool"),
+                Choice("Which symbol ends a C# statement?", 1, ";", ":", ","),
+                ShortText("Name the C# integer keyword.", 1, true, "int"),
+                MultiSelect("Select both C# loop keywords.", 1, ("for", true), ("if", false), ("while", true)),
+                ShortText("Name the C# keyword that exits a loop immediately.", 1, true, "break"),
+                Choice("What is 3 * 4?", 1, "12", "7", "34"),
+                MultiSelect("Select both C# Boolean literals.", 1, ("true", true), ("yes", false), ("false", true))
             ])
         ];
 
@@ -868,12 +881,13 @@ public static class DevelopmentDataSeeder
                 continue;
 
             var protectedFixture = fixture.Title == ProtectedAssessmentTitle;
+            var groupedFixture = fixture.Title == GroupedAssessmentTitle;
             var assessment = new Assessment
             {
                 ActivityId = activity.Id,
                 Description = fixture.Description,
                 TimeLimitMinutes = fixture.Minutes,
-                MaxAttempts = protectedFixture ? 2 : 1,
+                MaxAttempts = protectedFixture || groupedFixture ? 2 : 1,
                 AccessPasswordHash = protectedFixture ? AssessmentPassword.Hash(DevelopmentAssessmentPassword) : null,
                 AvailableFrom = now.AddDays(-1),
                 AvailableUntil = now.AddMonths(6),
@@ -883,6 +897,19 @@ public static class DevelopmentDataSeeder
             {
                 fixture.Questions[i].OrderIndex = i;
                 assessment.Questions.Add(fixture.Questions[i]);
+            }
+            if (groupedFixture)
+            {
+                for (var index = 0; index < 2; index++)
+                {
+                    assessment.QuestionGroups.Add(new AssessmentQuestionGroup
+                    {
+                        OrderIndex = index,
+                        DrawCount = 2,
+                        PointsPerQuestion = index + 2,
+                        Questions = fixture.Questions.Skip(index * 4).Take(4).ToList()
+                    });
+                }
             }
             db.Assessments.Add(assessment);
         }

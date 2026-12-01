@@ -7,6 +7,7 @@ namespace Backend.Persistence.Entities.Assessments;
 public class AssessmentQuestion : BaseEntity, ISoftDeletable
 {
     public long AssessmentId { get; set; }
+    public long? GroupId { get; set; }
     public long? QuestionId { get; set; }
 
     public QuestionType QuestionType { get; set; }
@@ -21,6 +22,7 @@ public class AssessmentQuestion : BaseEntity, ISoftDeletable
 
     // Navigation properties
     public Assessment Assessment { get; set; } = default!;
+    public AssessmentQuestionGroup? Group { get; set; }
     public Question? Question { get; set; }
     public ICollection<AttemptAnswer> Answers { get; set; } = [];
 }

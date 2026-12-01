@@ -26,7 +26,9 @@ public record AssessmentResponse(
     string? LatestAttemptSqid = null,
     string? ParticipationUnavailableReason = null,
     bool PasswordRequired = false,
-    string? LatestCompletedAttemptSqid = null
+    string? LatestCompletedAttemptSqid = null,
+    int QuestionCount = 0,
+    decimal? AvailablePoints = null
 );
 
 public record AssessmentListResponse(
@@ -40,7 +42,8 @@ public record AssessmentListResponse(
     string? LatestAttemptSqid,
     string? ParticipationUnavailableReason,
     bool PasswordRequired,
-    string? LatestCompletedAttemptSqid
+    string? LatestCompletedAttemptSqid,
+    decimal? AvailablePoints = null
 );
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

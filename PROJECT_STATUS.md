@@ -14,6 +14,8 @@ Milestone 7B (Baseline Question Types and Flags) is implemented and manually acc
 
 Milestone 7C.1 (Password-Protected Assessment Participation) is implemented and manually accepted. Full Student Assessment Participation remains incomplete pending grouped question selection and shuffling in 7C.2.
 
+Milestone 7C.2 (Grouped Question Selection and Shuffling) is implemented. Manual browser acceptance is pending.
+
 ## Completed and verified
 
 ### Student Assignment Submission
@@ -143,6 +145,15 @@ dotnet run --project Backend/Backend.Api --no-launch-profile -- --convert-assess
 
 The command exits without serving requests or running the development seeder. The migration separates legacy plaintext from hashes, and conversion hashes the original values and clears the legacy column in one transaction. A failed run rolls back. Legacy-protected starts remain blocked until conversion succeeds or their owner explicitly changes protection. Repeating conversion skips converted rows. Start the new API after conversion. Older API binaries cannot safely serve a converted database.
 
+## Milestone 7C.2 verification and rollout
+
+- Grouped assessments validate every live candidate and reject mixed membership. A new attempt draws distinct questions within each group, shuffles them in group order, and captures the configured points per drawn question. Ungrouped assessments keep their existing order and individual weights.
+- Automated verification passed 119 database-free tests, 137 PostgreSQL integration tests, and the backend Release and Vite production builds. TypeScript remained at the same 97 diagnostics.
+- Fixed a Development startup failure caused by Scrutor registering question-selection records through `IEquatable<T>`. A database-free startup regression test now validates the API service provider.
+- Apply `20261201100257_AssessmentQuestionGroups` using the configured development migration workflow before starting the API in Development. Existing questions remain ungrouped and existing password credentials require no conversion for this migration.
+- Disposable PostgreSQL checks verified fresh and upgrade migrations and repeat seeding. The upgrade preserved existing question and attempt IDs, active and finalized attempts, captured weights, answer versions, flags, deadlines, password hashes, assignments and attachments. Repeat seeding preserved group edits and soft-deleted fixture state.
+- **Grouped Programming Check** is in **Introduction to Programming → Getting Started with Programming**. It draws two questions at 2 points and two at 3 points for a maximum of 10, with two timed attempts and visible results.
+
 ## Current known issues
 
 - The full frontend TypeScript check has unrelated errors in course workspace, activity, admin, assessment, shared UI, and legacy mock-data code; the Vite production build succeeds.
@@ -160,7 +171,7 @@ The command exits without serving requests or running the development seeder. Th
 
 - Lesson attachments and progress tracking are unimplemented in the student course workspace. The instructor lesson authoring workflow remains unverified.
 - Instructor attachment access, submission review, and grading. Student UI for draft attachment removal, draft cancellation, and finalized-submission withdrawal.
-- Assessment authoring, question-bank management, instructor review, detailed attempt history, grouped question selection and shuffling, true/false participation, and background assessment expiry.
+- Assessment and question-group authoring, question-bank management, instructor review, detailed attempt history, true/false participation, and background assessment expiry.
 - Coding problem listings/history and the RabbitMQ/Docker judge worker.
 - Instructor assignment authoring, admin reporting, activity feed, announcements, and gradebook.
 

@@ -157,7 +157,8 @@ builder.Services.Scan(scan => scan
             "Backend.Api.Services.Users"
         )
     )
-    .AsImplementedInterfaces()
+    // Register API contracts only. Records also implement framework interfaces such as IEquatable<T>.
+    .AsImplementedInterfaces(serviceType => serviceType.Assembly == typeof(Program).Assembly)
     .WithScopedLifetime()
 
     .AddClasses(classes => classes
@@ -231,4 +232,6 @@ app.AddSubmissionEndpoints();
 
 app.Run();
 
-public partial class Program { }
+
+// ASP0027
+// public partial class Program { }
