@@ -276,6 +276,7 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
     [InlineData("points")]
     [InlineData("malformed multiple-select")]
     [InlineData("malformed short text")]
+    [InlineData("malformed true/false")]
     public async Task UnavailableAssessmentsDoNotConsumeAnAttempt(string reason)
     {
         await using var data = new WorkspaceData(api);
@@ -932,7 +933,7 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
         var source = groups[0].Questions.First();
         switch (problem)
         {
-            case "pool": source.QuestionType = QuestionType.TrueFalse; groups[0].DrawCount = 1; break;
+            case "pool": source.QuestionType = QuestionType.Coding; groups[0].DrawCount = 1; break;
             case "deleted candidate": source.IsDeleted = true; break;
             case "deleted group": groups[0].IsDeleted = true; break;
             case "unassigned": source.GroupId = null; break;
@@ -973,6 +974,69 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
         return groups;
     }
 
+    [Theory]
+    [InlineData(false, true, 14, 17, 8.24)]
+    [InlineData(true, true, 8, 10, 8)]
+    [InlineData(true, false, 5, 10, 5)]
+    public async Task BooleanAnswersUseSharedPersistenceAndCapturedWeights(bool grouped, bool answerFalse,
+        int earned, int maximum, double score)
+    {
+        await using var data = new WorkspaceData(api);
+        var assessment = await SeedAsync(data, mixed: true);
+        await using var db = await api.OpenDbAsync();
+        var sourceQuestions = await db.AssessmentQuestions.Where(q => q.AssessmentId == assessment.Id)
+            .OrderBy(q => q.OrderIndex).ToListAsync();
+        for (var i = 2; i < 4; i++)
+        {
+            sourceQuestions[i].QuestionType = QuestionType.TrueFalse;
+            sourceQuestions[i].Text = i == 2 ? "True key prompt" : "False key prompt";
+            sourceQuestions[i].QuestionData = JsonDocument.Parse(i == 2
+                ? """{"CorrectAnswer":true}""" : """{"correctAnswer":false}""");
+        }
+        await db.SaveChangesAsync();
+        if (grouped)
+            await AddGroupsAsync(db, assessment.Id);
+
+        using var student = await data.LoginAsync(data.Student);
+        var url = Url(assessment.ActivityId);
+        var token = await TokenAsync(student);
+        var start = await StartAsync(student, url, token);
+        var attempt = AttemptUrl(url, start.AssessmentAttemptSqid);
+        var questions = (await ReadAsync(student, attempt)).Questions;
+        var trueQuestion = questions.Single(q => q.Text == "True key prompt");
+        var falseQuestion = questions.Single(q => q.Text == "False key prompt");
+        Assert.Equal("TrueFalse", falseQuestion.QuestionType);
+        Assert.Empty(falseQuestion.QuestionData.RootElement.EnumerateObject());
+        Assert.Null(falseQuestion.AnswerData);
+        var falseUrl = AnswerUrl(attempt, falseQuestion.AttemptQuestionSqid);
+        await ExpectAsync(PostAsync(student, falseUrl, token, """{"value":"false"}"""), HttpStatusCode.BadRequest);
+        await ExpectAsync(PostAsync(student, falseUrl, token, "{}"), HttpStatusCode.BadRequest);
+        await ExpectAsync(PostAsync(student, AnswerUrl(attempt, trueQuestion.AttemptQuestionSqid), token,
+            """{"value":true}"""), HttpStatusCode.OK);
+        await ExpectAsync(PostAsync(student, AnswerUrl(attempt, questions.Single(q => q.QuestionType == "MultipleChoice").AttemptQuestionSqid),
+            token, ChoiceOne), HttpStatusCode.OK);
+        if (answerFalse)
+        {
+            var original = await SuccessAsync<SavedAttemptAnswer>(PostAsync(student, falseUrl, token, """{"value":true}"""));
+            var updated = await SuccessAsync<SavedAttemptAnswer>(PostAsync(student, falseUrl, token, """{"Value":false}""", original.AnsweredAt));
+            Assert.False(updated.Value);
+            var replay = await SuccessAsync<SavedAttemptAnswer>(PostAsync(student, falseUrl, token, """{"value":false}""", original.AnsweredAt));
+            Assert.Equal(updated, replay);
+            await ExpectAsync(PostAsync(student, falseUrl, token, """{"value":true}""", original.AnsweredAt), HttpStatusCode.Conflict);
+            var restored = (await ReadAsync(student, attempt)).Questions.Single(q => q.Text == "False key prompt");
+            Assert.False(restored.AnswerData!.Value);
+            Assert.Equal(updated.AnsweredAt, restored.AnsweredAt);
+        }
+        else
+        {
+            Assert.Null((await ReadAsync(student, attempt)).Questions.Single(q => q.Text == "False key prompt").AnswerData);
+        }
+
+        var final = await SuccessAsync<AssessmentAttemptDetailResponse>(PostAsync(student, attempt + "/submit", token));
+        Assert.Empty(final.Questions);
+        Assert.Equal(new AssessmentAggregateResult(answerFalse ? 3 : 2, 4, earned, maximum, (decimal)score), final.Result);
+    }
+
     private async Task<Assessment> SeedAsync(WorkspaceData data, bool showResults = true,
         bool enrollPeer = false, string? reason = null, bool mixed = false, int maxAttempts = 1,
         string? password = null, bool separateActivity = false)
@@ -1001,7 +1065,7 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
             Questions = reason == "empty" ? [] : [MakeQuestion(0, 2), MakeQuestion(1, 3), MakeQuestion(2, 5)]
         };
         if (reason == "unsupported")
-            assessment.Questions.Last().QuestionType = QuestionType.TrueFalse;
+            assessment.Questions.Last().QuestionType = QuestionType.Coding;
         if (reason == "malformed multiple-select")
         {
             var question = assessment.Questions.Last();
@@ -1012,6 +1076,8 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
         }
         if (reason == "malformed short text")
             assessment.Questions.Last().QuestionType = QuestionType.ShortAnswer;
+        if (reason == "malformed true/false")
+            assessment.Questions.Last().QuestionType = QuestionType.TrueFalse;
         if (reason == "points")
             assessment.Questions.First().Points = 999;
         if (mixed)

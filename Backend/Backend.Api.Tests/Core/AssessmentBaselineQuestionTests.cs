@@ -45,7 +45,7 @@ public sealed class AssessmentBaselineQuestionTests
     [InlineData(QuestionType.ShortAnswer, """{"acceptedAnswers":[" ",null]}""")]
     [InlineData(QuestionType.ShortAnswer, """{"acceptedAnswers":["a"],"isCaseSensitive":"true"}""")]
     [InlineData(QuestionType.ShortAnswer, """{"acceptedAnswers":["a"],"AcceptedAnswers":["b"]}""")]
-    [InlineData(QuestionType.TrueFalse, """{"correctAnswer":true}""")]
+    [InlineData(QuestionType.Coding, """{"correctAnswer":true}""")]
     public void RejectsUnusableSourceContent(QuestionType type, string json)
     {
         using var data = JsonDocument.Parse(json);

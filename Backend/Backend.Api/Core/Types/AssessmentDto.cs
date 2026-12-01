@@ -126,13 +126,15 @@ public record AssessmentAggregateResult(int CorrectCount, int QuestionCount, dec
 public record AttemptAnswerData(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SelectedOptionId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? SelectedOptionIds = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Text = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Text = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Value = null);
 
 public record SavedAttemptAnswer(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SelectedOptionId,
     DateTime AnsweredAt,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? SelectedOptionIds = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Text = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Text = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Value = null);
 
 public record SaveAttemptAnswerRequest(JsonDocument? AnswerData, DateTime? ExpectedAnsweredAt);
 public record SetAttemptQuestionFlagRequest(bool? IsFlagged);

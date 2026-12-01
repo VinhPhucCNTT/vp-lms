@@ -27,6 +27,7 @@ public static class DevelopmentDataSeeder
     private const string ProgrammingCourseTitle = "Introduction to Programming";
     private const string ProtectedAssessmentTitle = "Password-Protected Programming Check";
     private const string GroupedAssessmentTitle = "Grouped Programming Check";
+    private const string TrueFalseAssessmentTitle = "Programming True/False Check";
     private const string DevelopmentAssessmentPassword = "CodeLab-7C1!";
     private const string LegacyWelcomeLesson =
         "# Welcome to VP-LMS\n\nThis is the first lesson in the development course.";
@@ -752,7 +753,8 @@ public static class DevelopmentDataSeeder
         ("Programming Mixed Questions", ActivityType.Assessment),
         ("Timed Mixed Questions with Hidden Results", ActivityType.Assessment),
         (ProtectedAssessmentTitle, ActivityType.Assessment),
-        (GroupedAssessmentTitle, ActivityType.Assessment)
+        (GroupedAssessmentTitle, ActivityType.Assessment),
+        (TrueFalseAssessmentTitle, ActivityType.Assessment)
         };
 
         for (int i = 0; i < moduleData.Length; i++)
@@ -860,6 +862,16 @@ public static class DevelopmentDataSeeder
                 Choice("Which symbol ends a C# statement?", 2, ";", ":", ","),
                 MultiSelect("Select both C# loop keywords.", 3, ("while", true), ("else", false), ("for", true)),
                 ShortText("Name the C# keyword that exits a loop immediately.", 5, true, "break")
+            ]),
+            (TrueFalseAssessmentTitle, "A short true/false programming check.", 3, true,
+            [
+                new AssessmentQuestion
+                {
+                    Text = "In C#, the Boolean type can store any integer.",
+                    QuestionType = QuestionType.TrueFalse,
+                    Points = 1,
+                    QuestionData = JsonDocument.Parse("""{"correctAnswer":false}""")
+                }
             ]),
             (GroupedAssessmentTitle, "Four questions drawn from two programming pools.", 10, true,
             [

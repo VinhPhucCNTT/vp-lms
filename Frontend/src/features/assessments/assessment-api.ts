@@ -80,7 +80,7 @@ export interface AssessmentAttemptStartDto {
 
 export interface AssessmentAttemptQuestionDto {
   attemptQuestionSqid: string;
-  questionType: "MultipleChoice" | "MultipleSelect" | "ShortAnswer";
+  questionType: "MultipleChoice" | "MultipleSelect" | "ShortAnswer" | "TrueFalse";
   text: string;
   questionData: {
     options?: { id: string; text: string }[];
@@ -92,7 +92,7 @@ export interface AssessmentAttemptQuestionDto {
   isFlagged: boolean;
 }
 
-type AttemptAnswerData = { selectedOptionId: string } | { selectedOptionIds: string[] } | { text: string };
+type AttemptAnswerData = { selectedOptionId: string } | { selectedOptionIds: string[] } | { text: string } | { value: boolean };
 export type AttemptAnswerValue = string | string[];
 export type AcknowledgedAnswer = { value: AttemptAnswerValue; answeredAt: string | null };
 
@@ -227,6 +227,7 @@ const attemptQuestionTypes = {
   MultipleChoice: "multiple-choice",
   MultipleSelect: "multiple-select",
   ShortAnswer: "short-answer",
+  TrueFalse: "true-false",
 } as const;
 
 function mapAttemptQuestion(dto: AssessmentAttemptQuestionDto): Question {
@@ -244,6 +245,7 @@ function mapAttemptQuestion(dto: AssessmentAttemptQuestionDto): Question {
 
 function readAttemptAnswer(data: AttemptAnswerData | null, type: AssessmentAttemptQuestionDto["questionType"]): AttemptAnswerValue {
   if (data === null) return type === "MultipleSelect" ? [] : "";
+  if ("value" in data) return data.value ? "true" : "false";
   if ("selectedOptionIds" in data) return data.selectedOptionIds;
   return "text" in data ? data.text : data.selectedOptionId;
 }
@@ -317,7 +319,11 @@ export const assessmentApi = {
     value: AttemptAnswerValue,
     expectedAnsweredAt: string | null,
   ): Promise<AcknowledgedAnswer> {
-    const answerData = Array.isArray(value) ? { selectedOptionIds: value } :
+    if (question.questionType === "TrueFalse" && value !== "true" && value !== "false") {
+      throw new Error("Choose True or False.");
+    }
+    const answerData = question.questionType === "TrueFalse" ? { value: value === "true" } :
+      Array.isArray(value) ? { selectedOptionIds: value } :
       question.questionType === "ShortAnswer" ? { text: value } : { selectedOptionId: value };
     const saved = await api.post<AttemptAnswerData & { answeredAt: string }>(
       `/api/assessments/${activityId}/attempt/${attemptId}/question/${question.attemptQuestionSqid}/answer`,

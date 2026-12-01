@@ -175,7 +175,7 @@ public sealed class AssessmentAttemptService(
             return Result.Failure<SavedAttemptAnswer>("answer.invalid", "Invalid answer for this question.");
 
         SavedAttemptAnswer Acknowledge(DateTime version) =>
-            new(normalized.SelectedOptionId, version, normalized.SelectedOptionIds, normalized.Text);
+            new(normalized.SelectedOptionId, version, normalized.SelectedOptionIds, normalized.Text, normalized.Value);
 
         var previous = question.Answer?.AnsweredAt;
         if (previous != expectedAnsweredAt)

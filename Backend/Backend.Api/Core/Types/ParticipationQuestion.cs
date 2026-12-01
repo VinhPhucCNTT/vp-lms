@@ -8,20 +8,27 @@ public sealed class ParticipationQuestion
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private ParticipationQuestion(QuestionType type, IReadOnlyList<QuestionOption>? options = null,
-        ShortAnswerQuestion? shortAnswer = null)
+        ShortAnswerQuestion? shortAnswer = null, bool? correctBoolean = null)
     {
         Type = type;
         Options = options ?? [];
         ShortAnswer = shortAnswer;
+        CorrectBoolean = correctBoolean;
     }
 
     private QuestionType Type { get; }
     internal IReadOnlyList<QuestionOption> Options { get; }
     internal ShortAnswerQuestion? ShortAnswer { get; }
+    internal bool? CorrectBoolean { get; }
 
     public static ParticipationQuestion? Read(QuestionType type, JsonDocument data)
     {
         var root = data.RootElement;
+        if (type == QuestionType.TrueFalse)
+            return ReadSingleProperty(data) is { } key && NameMatches(key, "correctAnswer") &&
+                ReadBoolean(key.Value) is { } correctBoolean
+                ? new ParticipationQuestion(type, correctBoolean: correctBoolean) : null;
+
         if (type is QuestionType.MultipleChoice or QuestionType.MultipleSelect)
         {
             if (!TryProperty(root, "options", out var rawOptions) ||
@@ -67,20 +74,17 @@ public sealed class ParticipationQuestion
         });
     }
 
-    public JsonDocument PublicData() => Type == QuestionType.ShortAnswer
+    public JsonDocument PublicData() => Type is QuestionType.ShortAnswer or QuestionType.TrueFalse
         ? JsonSerializer.SerializeToDocument(new { })
         : JsonSerializer.SerializeToDocument(new { options = Options.Select(o => new { id = o.Id, text = o.Text }) });
 
     public AttemptAnswerData? ReadAnswer(JsonDocument? answer)
     {
-        if (answer?.RootElement.ValueKind != JsonValueKind.Object)
+        if (ReadSingleProperty(answer) is not { } field)
             return null;
-        var fields = answer.RootElement.EnumerateObject();
-        if (!fields.MoveNext())
-            return null;
-        var field = fields.Current;
-        if (fields.MoveNext())
-            return null;
+
+        if (Type == QuestionType.TrueFalse && NameMatches(field, "value") && ReadBoolean(field.Value) is { } boolean)
+            return new AttemptAnswerData(Value: boolean);
 
         if (Type == QuestionType.MultipleChoice && NameMatches(field, "selectedOptionId"))
         {
@@ -112,8 +116,27 @@ public sealed class ParticipationQuestion
 
     public static bool Equivalent(AttemptAnswerData answer, AttemptAnswerData? saved) =>
         saved is not null && answer.SelectedOptionId == saved.SelectedOptionId && answer.Text == saved.Text &&
+        answer.Value == saved.Value &&
         (answer.SelectedOptionIds is null ? saved.SelectedOptionIds is null :
             saved.SelectedOptionIds is not null && answer.SelectedOptionIds.SequenceEqual(saved.SelectedOptionIds));
+
+    private static JsonProperty? ReadSingleProperty(JsonDocument? data)
+    {
+        if (data?.RootElement.ValueKind != JsonValueKind.Object)
+            return null;
+        var fields = data.RootElement.EnumerateObject();
+        if (!fields.MoveNext())
+            return null;
+        var field = fields.Current;
+        return fields.MoveNext() ? null : field;
+    }
+
+    private static bool? ReadBoolean(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        _ => null
+    };
 
     // A missing optional property is undefined. Repeated names, including casing aliases, are ambiguous.
     private static bool TryProperty(JsonElement value, string name, out JsonElement property)

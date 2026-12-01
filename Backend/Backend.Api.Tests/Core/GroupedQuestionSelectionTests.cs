@@ -68,7 +68,7 @@ public sealed class GroupedQuestionSelectionTests
             case "deleted group": group.IsDeleted = true; break;
             case "wrong assessment": group.AssessmentId = 2; break;
             case "mixed": b.GroupId = null; break;
-            case "unsupported": b.QuestionType = QuestionType.TrueFalse; break;
+            case "unsupported": b.QuestionType = QuestionType.Coding; break;
             case "malformed": b.QuestionData = JsonDocument.Parse("{}"); break;
             case "duplicate": b.Id = a.Id; break;
             case "ambiguous order": groups.Add(Group(2, 0, 1, 1)); break;
