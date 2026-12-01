@@ -583,6 +583,10 @@ namespace Backend.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("access_password");
 
+                    b.Property<string>("AccessPasswordHash")
+                        .HasColumnType("text")
+                        .HasColumnName("access_password_hash");
+
                     b.Property<long>("ActivityId")
                         .HasColumnType("bigint")
                         .HasColumnName("activity_id");
@@ -636,7 +640,10 @@ namespace Backend.Persistence.Migrations
                         .HasDatabaseName("ix_assessments_activity_id")
                         .HasFilter("is_deleted = false");
 
-                    b.ToTable("assessments", (string)null);
+                    b.ToTable("assessments", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_assessments_one_access_credential", "access_password IS NULL OR access_password_hash IS NULL");
+                        });
                 });
 
             modelBuilder.Entity("Backend.Persistence.Entities.Content.Assignment", b =>

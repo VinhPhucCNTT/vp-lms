@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Backend.Api.Core.Types;
+using Backend.Api.Services.Assessments;
 using Backend.Persistence.Entities.Assessments;
 using Backend.Persistence.Entities.Content;
 using Backend.Persistence.Entities.Courses;
@@ -281,9 +282,17 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
         var assessment = await SeedAsync(data, reason: reason);
         using var student = await data.LoginAsync(data.Student);
         var url = Url(assessment.ActivityId);
-        if (reason is not ("upcoming" or "closed"))
-            Assert.NotNull((await student.GetFromJsonAsync<AssessmentResponse>(url))!.ParticipationUnavailableReason);
-        await ExpectAsync(PostAsync(student, url + "/start", await TokenAsync(student)), HttpStatusCode.BadRequest);
+        var detail = (await student.GetFromJsonAsync<AssessmentResponse>(url))!;
+        var token = await TokenAsync(student);
+        if (reason == "password")
+        {
+            Assert.True(detail.PasswordRequired);
+            Assert.Null(detail.ParticipationUnavailableReason);
+            await ExpectAsync(StartRequestAsync(student, url, token, "fixture-secret"), HttpStatusCode.BadRequest);
+        }
+        else if (reason is not ("upcoming" or "closed"))
+            Assert.NotNull(detail.ParticipationUnavailableReason);
+        await ExpectAsync(PostAsync(student, url + "/start", token), HttpStatusCode.BadRequest);
         await AssertNoAttemptAsync(assessment.Id);
     }
 
@@ -647,23 +656,209 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
         Assert.Equal(answerAccepted, row.Answer is not null);
     }
 
+    [Fact]
+    public async Task PasswordManagementUsesActualCourseOwnerEvenWhenAnUnrelatedModuleIdMatches()
+    {
+        await using var data = new WorkspaceData(api);
+        await using var other = new WorkspaceData(api);
+        var assessment = await SeedAsync(data, separateActivity: true);
+        await other.SeedAsync();
+        Assert.NotEqual(data.MainModule.Id, assessment.ActivityId);
+        await using var db = await api.OpenDbAsync();
+        db.CourseModules.Add(new CourseModule
+        {
+            Id = assessment.ActivityId, CourseId = other.Course.Id, Title = "Unrelated module", OrderIndex = 99
+        });
+        await db.SaveChangesAsync();
+        using var owner = await data.LoginAsync(data.Owner);
+        using var unrelated = await other.LoginAsync(other.Owner);
+        using var student = await data.LoginAsync(data.Student);
+        var url = Url(assessment.ActivityId) + "/password";
+        var ownerToken = await TokenAsync(owner);
+        var otherToken = await TokenAsync(unrelated);
+        const string initial = "  First Case  ";
+        const string rotated = "Second";
+
+        await ExpectAsync(unrelated.GetAsync(url), HttpStatusCode.NotFound);
+        await ExpectAsync(PostJsonAsync(unrelated, url, otherToken, JsonSerializer.Serialize(initial)), HttpStatusCode.NotFound);
+        await ExpectAsync(student.GetAsync(url), HttpStatusCode.Forbidden);
+        await ExpectAsync(PostJsonAsync(owner, url, null, JsonSerializer.Serialize(initial)), HttpStatusCode.BadRequest);
+        await ExpectAsync(PostJsonAsync(owner, url, ownerToken, """{"password":"wrong shape"}"""), HttpStatusCode.BadRequest);
+        Assert.Equal("""{"passwordRequired":false}""", await BodyAsync(owner.GetAsync(url)));
+        Assert.Equal("""{"passwordRequired":true}""",
+            await BodyAsync(PostJsonAsync(owner, url, ownerToken, JsonSerializer.Serialize(initial))));
+        Assert.Equal("""{"passwordRequired":true}""", await BodyAsync(owner.GetAsync(url)));
+        var stored = await db.Assessments.AsNoTracking().SingleAsync(a => a.Id == assessment.Id);
+        Assert.Null(stored.AccessPassword);
+        Assert.True(AssessmentPassword.Verify(stored.AccessPasswordHash, initial));
+
+        Assert.Equal("""{"passwordRequired":true}""",
+            await BodyAsync(PostJsonAsync(owner, url, ownerToken, JsonSerializer.Serialize(rotated))));
+        stored = await db.Assessments.AsNoTracking().SingleAsync(a => a.Id == assessment.Id);
+        Assert.True(AssessmentPassword.Verify(stored.AccessPasswordHash, rotated));
+        Assert.False(AssessmentPassword.Verify(stored.AccessPasswordHash, initial));
+        Assert.Equal("""{"passwordRequired":false}""",
+            await BodyAsync(PostJsonAsync(owner, url, ownerToken, JsonSerializer.Serialize(""))));
+        Assert.Null((await db.Assessments.AsNoTracking().SingleAsync(a => a.Id == assessment.Id)).AccessPasswordHash);
+
+        var activity = await db.CourseActivities.SingleAsync(a => a.Id == assessment.ActivityId);
+        Assert.False(activity.IsPublished);
+        activity.IsDeleted = true;
+        await db.SaveChangesAsync();
+        await ExpectAsync(owner.GetAsync(url), HttpStatusCode.NotFound);
+        await ExpectAsync(PostJsonAsync(owner, url, ownerToken, JsonSerializer.Serialize(rotated)), HttpStatusCode.NotFound);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ProtectedRetakesRequireTheCurrentPasswordAndKeepPreviousResults(bool showResults)
+    {
+        await using var data = new WorkspaceData(api);
+        const string original = " First Case ";
+        const string current = "Second Case";
+        var assessment = await SeedAsync(data, showResults: showResults, mixed: true, maxAttempts: 2, password: original);
+        using var student = await data.LoginAsync(data.Student);
+        using var otherTab = await data.LoginAsync(data.Student);
+        using var owner = await data.LoginAsync(data.Owner);
+        using var peer = await data.LoginAsync(data.Unenrolled);
+        var token = await TokenAsync(student);
+        var otherToken = await TokenAsync(otherTab);
+        var url = Url(assessment.ActivityId);
+        var detail = await BodyAsync(student.GetAsync(url));
+        AssertNoKeys(detail);
+        Assert.DoesNotContain(original, detail);
+        var metadata = JsonSerializer.Deserialize<AssessmentResponse>(detail, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.True(metadata.PasswordRequired);
+        Assert.Equal(0, metadata.AttemptsUsed);
+        Assert.Null(metadata.ParticipationUnavailableReason);
+        var list = await BodyAsync(student.GetAsync(ListUrl));
+        AssertNoKeys(list);
+        Assert.Contains("\"passwordRequired\":true", list);
+        await ExpectAsync(peer.GetAsync(url), HttpStatusCode.NotFound);
+        await ExpectAsync(PostAsync(student, url + "/start", token), HttpStatusCode.BadRequest);
+        await ExpectAsync(PostJsonAsync(student, url + "/start", token, """{"password":5}"""), HttpStatusCode.BadRequest);
+        await ExpectAsync(StartRequestAsync(student, url, token, original.Trim()), HttpStatusCode.BadRequest);
+        await AssertNoAttemptAsync(assessment.Id);
+        await using var db = await api.OpenDbAsync();
+        Assert.False(await db.AttemptQuestions.AnyAsync(q => q.Attempt.AssessmentId == assessment.Id));
+
+        var starts = await Task.WhenAll(
+            SuccessAsync<AssessmentAttemptResponse>(StartRequestAsync(student, url, token, original)),
+            SuccessAsync<AssessmentAttemptResponse>(StartRequestAsync(otherTab, url, otherToken, original)));
+        var first = starts[0];
+        Assert.Equal(first.AssessmentAttemptSqid, starts[1].AssessmentAttemptSqid);
+        Assert.Equal(TimeSpan.FromMinutes(10), first.ExpiresAt - first.StartedAt);
+        await ExpectAsync(PostJsonAsync(owner, url + "/password", await TokenAsync(owner), JsonSerializer.Serialize(current)), HttpStatusCode.OK);
+        var firstUrl = AttemptUrl(url, first.AssessmentAttemptSqid);
+        await ExpectAsync(peer.GetAsync(firstUrl), HttpStatusCode.NotFound);
+        Assert.Equal(first.AssessmentAttemptSqid, (await StartAsync(student, url, token)).AssessmentAttemptSqid);
+        var question = (await ReadAsync(student, firstUrl)).Questions[0].AttemptQuestionSqid;
+        await ExpectAsync(PostAsync(student, AnswerUrl(firstUrl, question), token, ChoiceOne), HttpStatusCode.OK);
+        await ExpectAsync(FlagAsync(student, firstUrl, question, token, true), HttpStatusCode.OK);
+        var completed = await SuccessAsync<AssessmentAttemptDetailResponse>(PostAsync(student, firstUrl + "/submit", token));
+        Assert.Equal(showResults ? new AssessmentAggregateResult(1, 4, 2, 17, 1.18m) : null, completed.Result);
+        await ExpectAsync(StartRequestAsync(student, url, token, current), HttpStatusCode.Conflict);
+        await ExpectAsync(StartRequestAsync(student, url, token, original, first.AssessmentAttemptSqid), HttpStatusCode.BadRequest);
+        Assert.Single(await db.AssessmentAttempts.Where(a => a.AssessmentId == assessment.Id).ToListAsync());
+
+        var retakes = await Task.WhenAll(
+            SuccessAsync<AssessmentAttemptResponse>(StartRequestAsync(student, url, token, current, first.AssessmentAttemptSqid)),
+            SuccessAsync<AssessmentAttemptResponse>(StartRequestAsync(otherTab, url, otherToken, current, first.AssessmentAttemptSqid)));
+        Assert.Equal(retakes[0].AssessmentAttemptSqid, retakes[1].AssessmentAttemptSqid);
+        Assert.Equal(2, retakes[0].AttemptNumber);
+        var activeOverview = (await student.GetFromJsonAsync<AssessmentResponse>(url))!;
+        Assert.Equal(first.AssessmentAttemptSqid, activeOverview.LatestCompletedAttemptSqid);
+        Assert.Equal(retakes[0].AssessmentAttemptSqid, activeOverview.LatestAttemptSqid);
+        var secondUrl = AttemptUrl(url, retakes[0].AssessmentAttemptSqid);
+        await ExpectAsync(PostAsync(student, secondUrl + "/submit", token), HttpStatusCode.OK);
+        await ExpectAsync(StartRequestAsync(student, url, token, current, retakes[0].AssessmentAttemptSqid), HttpStatusCode.BadRequest);
+        Assert.Equal(completed.Result, (await ReadAsync(student, firstUrl)).Result);
+        var summary = Assert.Single((await student.GetFromJsonAsync<AssessmentListResponse[]>(ListUrl))!);
+        Assert.Equal(2, summary.AttemptsUsed);
+        Assert.Equal(retakes[0].AssessmentAttemptSqid, summary.LatestCompletedAttemptSqid);
+        Assert.Equal(showResults ? 2m : (decimal?)null, summary.BestScore);
+        Assert.Equal(showResults ? 17m : (decimal?)null, summary.BestMaxScore);
+        if (!showResults)
+            Assert.DoesNotContain("\"result\"", await BodyAsync(student.GetAsync(secondUrl)));
+
+        await db.Enrollments.Where(e => e.CourseId == data.Course.Id && e.UserId == data.Student.Id)
+            .ExecuteUpdateAsync(update => update.SetProperty(e => e.IsDeleted, true));
+        await ExpectAsync(student.GetAsync(firstUrl), HttpStatusCode.NotFound);
+        await ExpectAsync(StartRequestAsync(student, url, token, current, retakes[0].AssessmentAttemptSqid), HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task ExpiredResumeAndConcurrentStaleStartsDoNotConsumeTheRetake()
+    {
+        await using var data = new WorkspaceData(api);
+        const string password = "Expiry test";
+        var assessment = await SeedAsync(data, maxAttempts: 2, password: password);
+        using var student = await data.LoginAsync(data.Student);
+        using var otherTab = await data.LoginAsync(data.Student);
+        var token = await TokenAsync(student);
+        var otherToken = await TokenAsync(otherTab);
+        var url = Url(assessment.ActivityId);
+        var first = await SuccessAsync<AssessmentAttemptResponse>(StartRequestAsync(student, url, token, password));
+        var attempt = AttemptUrl(url, first.AssessmentAttemptSqid);
+        await using var db = await api.OpenDbAsync();
+        await db.AssessmentAttempts.Where(a => a.AssessmentId == assessment.Id)
+            .ExecuteUpdateAsync(update => update.SetProperty(a => a.ExpiresAt, DateTime.UtcNow.AddSeconds(-1)));
+
+        var stale = await Task.WhenAll(PostAsync(student, url + "/start", token), PostAsync(otherTab, url + "/start", otherToken));
+        using var firstReply = stale[0];
+        using var secondReply = stale[1];
+        Assert.Equal(new[] { HttpStatusCode.OK, HttpStatusCode.Conflict }, stale.Select(r => r.StatusCode).Order());
+        var resume = await ReadAsync(student, attempt);
+        Assert.Equal("Expired", resume.Status);
+        Assert.Equal(first.AssessmentAttemptSqid, resume.AssessmentAttemptSqid);
+        Assert.Single(await db.AssessmentAttempts.Where(a => a.AssessmentId == assessment.Id).ToListAsync());
+        await ExpectAsync(StartRequestAsync(student, url, token, null, first.AssessmentAttemptSqid), HttpStatusCode.BadRequest);
+        var retake = await SuccessAsync<AssessmentAttemptResponse>(StartRequestAsync(student, url, token, password, first.AssessmentAttemptSqid));
+        Assert.Equal(2, retake.AttemptNumber);
+        Assert.NotEqual(first.AssessmentAttemptSqid, retake.AssessmentAttemptSqid);
+    }
+
+    [Theory]
+    [InlineData("upcoming")]
+    [InlineData("closed")]
+    public async Task ProtectedStartsOutsideTheWindowDoNotVerifyCredentials(string reason)
+    {
+        await using var data = new WorkspaceData(api);
+        var assessment = await SeedAsync(data, reason: reason, password: "Window test");
+        using var student = await data.LoginAsync(data.Student);
+        using var response = await StartRequestAsync(student, Url(assessment.ActivityId), await TokenAsync(student), "Different password");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("assessment.closed", error.GetProperty("code").GetString());
+        await AssertNoAttemptAsync(assessment.Id);
+    }
+
     private async Task<Assessment> SeedAsync(WorkspaceData data, bool showResults = true,
-        bool enrollPeer = false, string? reason = null, bool mixed = false)
+        bool enrollPeer = false, string? reason = null, bool mixed = false, int maxAttempts = 1,
+        string? password = null, bool separateActivity = false)
     {
         await data.SeedAsync();
         await using var db = await api.OpenDbAsync();
-        var activity = await db.CourseActivities.SingleAsync(a => a.Id == data.SecondActivity.Id);
+        var activity = separateActivity
+            ? new CourseActivity
+            {
+                Id = 1_500_000_000L + data.SecondActivity.Id, ModuleId = data.MainModule.Id,
+                Type = ActivityType.Assessment, Title = "Protected draft", OrderIndex = 90
+            }
+            : await db.CourseActivities.SingleAsync(a => a.Id == data.SecondActivity.Id);
         activity.Type = ActivityType.Assessment;
         var assessment = new Assessment
         {
             Id = (long)int.MaxValue + activity.Id,
             Activity = activity,
             TimeLimitMinutes = 10,
-            MaxAttempts = 1,
+            MaxAttempts = maxAttempts,
             ShowResults = showResults,
             AvailableFrom = reason == "upcoming" ? DateTime.UtcNow.AddHours(1) : null,
             AvailableUntil = reason == "closed" ? DateTime.UtcNow.AddHours(-1) : null,
             AccessPassword = reason == "password" ? "fixture-secret" : null,
+            AccessPasswordHash = AssessmentPassword.Hash(password),
             Questions = reason == "empty" ? [] : [MakeQuestion(0, 2), MakeQuestion(1, 3), MakeQuestion(2, 5)]
         };
         if (reason == "unsupported")
@@ -736,6 +931,10 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
     private static Task<AssessmentAttemptResponse> StartAsync(HttpClient client, string url, string token) =>
         SuccessAsync<AssessmentAttemptResponse>(PostAsync(client, url + "/start", token));
 
+    private static Task<HttpResponseMessage> StartRequestAsync(HttpClient client, string url, string token,
+        string? password, string? previousAttemptSqid = null) =>
+        PostJsonAsync(client, url + "/start", token, JsonSerializer.Serialize(new { password, previousAttemptSqid }));
+
     private static async Task<AssessmentAttemptDetailResponse> ReadAsync(HttpClient client, string url)
     {
         var body = await BodyAsync(client.GetAsync(url));
@@ -748,6 +947,7 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
         Assert.DoesNotContain("isCorrect", body, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("correctAnswer", body.Replace("correctCount", ""), StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("accessPassword", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("\"password\"", body, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("\"acceptedAnswers\"", body, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("\"isCaseSensitive\"", body, StringComparison.OrdinalIgnoreCase);
     }

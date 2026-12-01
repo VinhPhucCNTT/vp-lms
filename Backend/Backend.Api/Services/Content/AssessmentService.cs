@@ -28,9 +28,9 @@ public interface IAssessmentService
 
     public Task<Result<bool>> SetPublishStatusAsync(long activityId, bool isPublished, CancellationToken ct = default);
 
-    public Task<Result<string?>> GetPasswordAsync(long activityId, CancellationToken ct = default);
+    public Task<Result<AssessmentPasswordStatus>> GetPasswordStatusAsync(long activityId, CancellationToken ct = default);
 
-    public Task<Result<string?>> SetPasswordAsync(long activityId, string password, CancellationToken ct = default);
+    public Task<Result<AssessmentPasswordStatus>> SetPasswordAsync(long activityId, string password, CancellationToken ct = default);
 }
 
 public class AssessmentService(
@@ -67,10 +67,18 @@ public class AssessmentService(
             return null;
         var attempts = await OwnAttempts(db, assessment.Id, userId).ToListAsync(ct);
         var latest = attempts.FirstOrDefault();
+        var latestCompleted = attempts.FirstOrDefault(a => a.Status != AssessmentAttemptStatus.InProgress);
         var unavailable = await GetUnavailableReasonAsync(db, assessment, latest, ct);
-        return new AssessmentResponse(_mapper.Map<ActivityDetailResponse>(assessment.Activity) with
-            { Id = _sqidsEncoder.Encode(assessment.ActivityId) }, ToInfo(assessment), attempts.Count,
-            latest?.Status.ToString(), latest is null ? null : _sqidsEncoder.Encode(latest.Id), unavailable);
+        return new AssessmentResponse(
+            _mapper.Map<ActivityDetailResponse>(assessment.Activity) with
+                { Id = _sqidsEncoder.Encode(assessment.ActivityId) },
+                ToInfo(assessment),
+                attempts.Count,
+                latest?.Status.ToString(),
+                latest is null ? null : _sqidsEncoder.Encode(latest.Id),
+                unavailable,
+                AssessmentPassword.IsConfigured(assessment),
+                latestCompleted is null ? null : _sqidsEncoder.Encode(latestCompleted.Id));
     }
 
     public async Task<List<AssessmentListResponse>> QueryAsync(CancellationToken ct = default)
@@ -95,6 +103,7 @@ public class AssessmentService(
             decimal? bestMaxScore = best is null ? null : await db.AttemptQuestions
                 .Where(q => q.AttemptId == best.Id).SumAsync(q => q.Points, ct);
             var latestAttempt = attempts.FirstOrDefault();
+            var latestCompleted = attempts.FirstOrDefault(a => a.Status != AssessmentAttemptStatus.InProgress);
 
             result.Add(new AssessmentListResponse(
                 _mapper.Map<ActivityResponse>(assessment.Activity),
@@ -105,7 +114,8 @@ public class AssessmentService(
                 bestMaxScore,
                 latestAttempt?.Status.ToString(),
                 latestAttempt is null ? null : _sqidsEncoder.Encode(latestAttempt.Id),
-                await GetUnavailableReasonAsync(db, assessment, latestAttempt, ct)));
+                await GetUnavailableReasonAsync(db, assessment, latestAttempt, ct),
+                AssessmentPassword.IsConfigured(assessment), latestCompleted is null ? null : _sqidsEncoder.Encode(latestCompleted.Id)));
         }
 
         return result;
@@ -119,8 +129,6 @@ public class AssessmentService(
     private async Task<string?> GetUnavailableReasonAsync(AppDbContext db, Assessment assessment,
         AssessmentAttempt? latest, CancellationToken ct)
     {
-        if (AssessmentAttemptService.RequiresPassword(assessment))
-            return "This assessment requires a password.";
         if (latest?.Status == AssessmentAttemptStatus.InProgress)
         {
             var active = await db.AssessmentAttempts
@@ -338,26 +346,39 @@ public class AssessmentService(
         return Result<bool>.Success(activity.IsPublished);
     }
 
-    public async Task<Result<string?>> GetPasswordAsync(long activityId, CancellationToken ct = default)
+    public async Task<Result<AssessmentPasswordStatus>> GetPasswordStatusAsync(long activityId, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var assessment = await db.Assessments.SingleOrDefaultAsync(a => a.ActivityId == activityId, ct);
-        if (assessment is null)
-            return Result<string?>.Failure(AssessmentErrors.NotFound);
-
-        return Result.Success(assessment.AccessPassword);
+        var assessment = await OwnedAssessment(db, activityId).AsNoTracking().SingleOrDefaultAsync(ct);
+        return assessment is null
+            ? Result.Failure<AssessmentPasswordStatus>(AssessmentErrors.NotFound)
+            : Result.Success(new AssessmentPasswordStatus(AssessmentPassword.IsConfigured(assessment)));
     }
 
-    public async Task<Result<string?>> SetPasswordAsync(long activityId, string password, CancellationToken ct = default)
+    public async Task<Result<AssessmentPasswordStatus>> SetPasswordAsync(long activityId, string password, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var assessment = await db.Assessments.SingleOrDefaultAsync(a => a.ActivityId == activityId, ct);
-        if (assessment is null)
-            return Result<string?>.Failure(AssessmentErrors.NotFound);
+        var owned = OwnedAssessment(db, activityId);
+        if (!await owned.AnyAsync(ct))
+            return Result.Failure<AssessmentPasswordStatus>(AssessmentErrors.NotFound);
 
-        assessment.AccessPassword = string.IsNullOrEmpty(password) ? null : password;
-        await db.SaveChangesAsync(ct);
+        var hash = AssessmentPassword.Hash(password);
+        // Update both columns with the ownership predicate in the write, including if conversion ran concurrently.
+        var updated = await owned.ExecuteUpdateAsync(setters => setters
+            .SetProperty(a => a.AccessPassword, (string?)null)
+            .SetProperty(a => a.AccessPasswordHash, hash)
+            .SetProperty(a => a.UpdatedAt, DateTime.UtcNow), ct);
+        return updated == 0
+            ? Result.Failure<AssessmentPasswordStatus>(AssessmentErrors.NotFound)
+            : Result.Success(new AssessmentPasswordStatus(hash is not null));
+    }
 
-        return Result.Success(assessment.AccessPassword);
+    private IQueryable<Assessment> OwnedAssessment(AppDbContext db, long activityId)
+    {
+        var instructorId = _currentUserService.UserId;
+        return db.Assessments.Where(a => a.ActivityId == activityId && !a.IsDeleted &&
+            a.Activity.Type == ActivityType.Assessment && !a.Activity.IsDeleted &&
+            !a.Activity.Module.IsDeleted && !a.Activity.Module.Course.IsDeleted &&
+            a.Activity.Module.Course.InstructorId == instructorId);
     }
 }

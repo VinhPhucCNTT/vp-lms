@@ -1,5 +1,6 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using System.Threading.RateLimiting;
 using Backend.Api.Core.Authorization;
 using Backend.Api.Core.Automapper;
 using Backend.Api.Core.Common;
@@ -8,6 +9,7 @@ using Backend.Api.Endpoints;
 using Backend.Api.Endpoints.Assessment;
 using Backend.Api.Endpoints.Assignment;
 using Backend.Api.Endpoints.Course;
+using Backend.Api.Services.Assessments;
 using Backend.Api.Services.Assessments.Graders;
 using Backend.Api.Services.Assessments.Validators;
 using Backend.Api.Services.Common;
@@ -16,12 +18,14 @@ using Backend.Persistence.Data;
 using Backend.Persistence.Entities.Users;
 using FluentValidation;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Scalar.AspNetCore;
 using Sqids;
 
-var builder = WebApplication.CreateBuilder(args);
+var convertAssessmentPasswords = args is ["--convert-assessment-passwords"];
+var builder = WebApplication.CreateBuilder(convertAssessmentPasswords ? [] : args);
 
 builder.Logging.ClearProviders();
 builder.Logging.AddConsole();
@@ -46,6 +50,15 @@ builder.Services.AddCors(options =>
 });
 
 builder.Services.AddAntiforgery(options => options.HeaderName = "X-CSRF-TOKEN");
+
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy(AssessmentPassword.RateLimitPolicy, context => RateLimitPartition.GetFixedWindowLimiter(
+        context.User.FindFirstValue(JwtRegisteredClaimNames.Sub) ??
+        context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+});
 
 builder.Services.AddOpenApi(options => options.AddDocumentTransformer<BearerSecuritySchemeTransformer>());
 
@@ -168,6 +181,15 @@ builder.Services.AddScoped<ICourseAuthorization, CourseAuthorization>();
 // builder.Services.AddScoped<IAssessmentAuthorization, AssessmentAuthorization>();
 
 var app = builder.Build();
+if (convertAssessmentPasswords)
+{
+    await using var conversionHost = app;
+    var factory = app.Services.GetRequiredService<IDbContextFactory<AppDbContext>>();
+    var converted = await AssessmentPassword.ConvertLegacyAsync(factory);
+    Console.WriteLine($"Processed {converted} legacy assessment password record(s).");
+    return;
+}
+
 if (!app.Environment.IsDevelopment())
     app.UseHttpsRedirection();
 
@@ -186,6 +208,7 @@ if (app.Environment.IsDevelopment())
 
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 app.UseAntiforgery();
 
 // Add endpoints

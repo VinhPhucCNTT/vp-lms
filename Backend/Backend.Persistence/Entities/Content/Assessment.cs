@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Backend.Persistence.Common;
 using Backend.Persistence.Entities.Assessments;
 using Backend.Persistence.Entities.Courses;
@@ -16,7 +17,11 @@ public class Assessment : BaseEntity, ISoftDeletable
     public DateTime? AvailableUntil { get; set; }
 
     public bool ShowResults { get; set; } = true;
+    // Populated only by versions that predate the one-time credential conversion.
+    [JsonIgnore]
     public string? AccessPassword { get; set; }
+    [JsonIgnore]
+    public string? AccessPasswordHash { get; set; }
 
     public bool IsDeleted { get; set; } = false;
     public DateTime? DeletedAt { get; set; }

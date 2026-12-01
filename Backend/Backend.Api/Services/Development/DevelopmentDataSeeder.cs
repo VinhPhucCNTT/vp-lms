@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Backend.Persistence.Data;
 using Backend.Persistence.Entities.Assessments;
+using Backend.Api.Services.Assessments;
 using Backend.Persistence.Entities.Content;
 using Backend.Persistence.Entities.Courses;
 using Backend.Persistence.Entities.Users;
@@ -24,6 +25,8 @@ public static class DevelopmentDataSeeder
     public const string StudentPassword = "Student123!";
 
     private const string ProgrammingCourseTitle = "Introduction to Programming";
+    private const string ProtectedAssessmentTitle = "Password-Protected Programming Check";
+    private const string DevelopmentAssessmentPassword = "CodeLab-7C1!";
     private const string LegacyWelcomeLesson =
         "# Welcome to VP-LMS\n\nThis is the first lesson in the development course.";
     private const string LegacyWelcomeFileInstructions =
@@ -746,7 +749,8 @@ public static class DevelopmentDataSeeder
         ("Quick Programming Check", ActivityType.Assessment),
         ("Programming Check with Hidden Results", ActivityType.Assessment),
         ("Programming Mixed Questions", ActivityType.Assessment),
-        ("Timed Mixed Questions with Hidden Results", ActivityType.Assessment)
+        ("Timed Mixed Questions with Hidden Results", ActivityType.Assessment),
+        (ProtectedAssessmentTitle, ActivityType.Assessment)
         };
 
         for (int i = 0; i < moduleData.Length; i++)
@@ -848,6 +852,12 @@ public static class DevelopmentDataSeeder
             [
                 MultiSelect("Select both Boolean literals in C#.", 2, ("true", true), ("false", true), ("yes", false)),
                 ShortText("Name the C# type used to store true or false.", 3, false, "bool", "boolean")
+            ]),
+            (ProtectedAssessmentTitle, "A timed mixed assessment with two attempts.", 3, true,
+            [
+                Choice("Which symbol ends a C# statement?", 2, ";", ":", ","),
+                MultiSelect("Select both C# loop keywords.", 3, ("while", true), ("else", false), ("for", true)),
+                ShortText("Name the C# keyword that exits a loop immediately.", 5, true, "break")
             ])
         ];
 
@@ -857,12 +867,14 @@ public static class DevelopmentDataSeeder
             if (activity is null || await db.Assessments.IgnoreQueryFilters().AnyAsync(a => a.ActivityId == activity.Id))
                 continue;
 
+            var protectedFixture = fixture.Title == ProtectedAssessmentTitle;
             var assessment = new Assessment
             {
                 ActivityId = activity.Id,
                 Description = fixture.Description,
                 TimeLimitMinutes = fixture.Minutes,
-                MaxAttempts = 1,
+                MaxAttempts = protectedFixture ? 2 : 1,
+                AccessPasswordHash = protectedFixture ? AssessmentPassword.Hash(DevelopmentAssessmentPassword) : null,
                 AvailableFrom = now.AddDays(-1),
                 AvailableUntil = now.AddMonths(6),
                 ShowResults = fixture.ShowResults

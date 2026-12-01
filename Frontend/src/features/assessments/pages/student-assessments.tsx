@@ -85,7 +85,10 @@ export function StudentAssessments() {
               <TrophyIcon className="size-4 text-warning" />Average Score
             </CardTitle>
           </CardHeader>
-          <CardContent><p className="text-2xl font-bold">{stats.avgScore.toFixed(1)}%</p></CardContent>
+          <CardContent>
+            <p className="text-2xl font-bold">{stats.avgScore.toFixed(1)}%</p>
+            <p className="text-xs text-muted-foreground">Across highest-point attempts</p>
+          </CardContent>
         </Card>
         <Card>
           <CardHeader className="pb-2">
@@ -116,6 +119,7 @@ export function StudentAssessments() {
                       <div className="flex items-center gap-2 flex-wrap">
                         {item.course && <Badge variant="outline">{item.course.code}</Badge>}
                         <Badge variant={cfg.badge}>{cfg.label}</Badge>
+                        {item.passwordRequired && <Badge variant="outline">Password protected</Badge>}
                         {item.status === "completed" && scorePct !== null && item.assessment.passingScore !== undefined && (
                           <Badge variant={passed ? "success" : "destructive"}>
                             {passed ? "Passed" : "Failed"}
@@ -155,7 +159,7 @@ export function StudentAssessments() {
                             {scorePct}%
                           </p>
                           <p className="text-xs text-muted-foreground">
-                            {item.bestScore}/{item.bestMaxScore} pts
+                            {item.bestScore}/{item.bestMaxScore} pts · Best by points
                           </p>
                         </div>
                       )}
@@ -170,19 +174,23 @@ export function StudentAssessments() {
                             <PlayIcon className="size-3.5 mr-1" />
                             {item.status === "in-progress" ? "Resume" : "Start"}
                           </Link>
-                        ) : item.status === "unavailable" ? (
+                        ) : item.canRetake ? (
+                          <Link to={`/student/assessments/${item.assessment.id}`}>Start another attempt</Link>
+                        ) : item.status === "unavailable" || item.status === "completed" ? (
                           <Link to={`/student/assessments/${item.assessment.id}`}>View details</Link>
-                        ) : item.status === "completed" ? (
-                          <Link to={`/student/assessments/${item.assessment.id}/results/${item.latestAttemptSqid}`}>
-                            <EyeIcon className="size-3.5 mr-1" />
-                            Review
-                          </Link>
                         ) : item.status === "upcoming" ? (
                           <span>Not Available</span>
                         ) : (
                           <span>Missed</span>
                         )}
                       </Button>
+                      {item.latestCompletedAttemptSqid && <div>
+                        <Button size="sm" variant="outline" asChild>
+                          <Link to={`/student/assessments/${item.assessment.id}/results/${item.latestCompletedAttemptSqid}`}>
+                            <EyeIcon className="size-3.5 mr-1" />View previous result
+                          </Link>
+                        </Button>
+                      </div>}
                     </div>
                   </div>
 
@@ -192,7 +200,7 @@ export function StudentAssessments() {
                       <div className="flex items-center gap-3">
                         <Progress value={scorePct} className="h-2 flex-1" />
                         <span className="text-xs text-muted-foreground">
-                          Best of {item.attemptsUsed} attempt{item.attemptsUsed !== 1 ? "s" : ""}
+                          Highest-point attempt
                         </span>
                       </div>
                     </>

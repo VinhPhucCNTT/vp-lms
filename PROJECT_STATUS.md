@@ -12,6 +12,8 @@ Milestone 7A (Timed Single-Choice Assessment Participation) is implemented and m
 
 Milestone 7B (Baseline Question Types and Flags) is implemented and manually accepted. Full Student Assessment Participation remains incomplete.
 
+Milestone 7C.1 (Password-Protected Assessment Participation) is implemented and manually accepted. Full Student Assessment Participation remains incomplete pending grouped question selection and shuffling in 7C.2.
+
 ## Completed and verified
 
 ### Student Assignment Submission
@@ -121,6 +123,26 @@ Authorization changes cover `GET /api/course/{courseId}`, `GET /api/course/{cour
 - Throttled and blocked saves preserved the latest draft and error across question navigation. Unresolved answer failures blocked manual submission, retry restored saving, and cross-tab conflicts preserved the draft for reconciliation. Manual submission flushed pending text and produced the expected result. Expiry with an unconfirmed edit finalized the attempt, showed the notice on results, and kept scores hidden.
 - Development fixtures are **Programming Mixed Questions** and **Timed Mixed Questions with Hidden Results** in **Introduction to Programming → Getting Started with Programming**.
 
+## Milestone 7C.1 verification and rollout
+
+- New protected starts verify Argon2id credentials. An owned attempt can resume after password rotation. A retake acknowledges the latest completed attempt and verifies the current password. Previous results remain accessible separately, subject to `ShowResults`.
+- Password management checks ownership through the actual assessment activity and enforces antiforgery on changes. Student and management responses expose only the protection status.
+- Automated verification passed 103 database-free tests, 130 PostgreSQL integration tests, and the backend Release and Vite production builds. TypeScript remained at the same 97 diagnostics.
+- Disposable PostgreSQL checks verified fresh, upgrade, and repeat seeding, exact legacy credential conversion, rollback on interrupted conversion, and preservation of existing assessment attempts, assignment data, attachments, and owner-modified passwords.
+- The development fixture is **Password-Protected Programming Check** in **Introduction to Programming → Getting Started with Programming**. It offers two three-minute attempts with visible results.
+- Manual acceptance confirmed that empty and incorrect passwords consumed no attempts and the correct password started the assessment. Standalone resume restored answers and flags without password re-entry. The workspace return path restored pagination.
+- Attempt #1 earned 3/3 correct, 10/10 points, and a score of 10 out of 10. Attempt #2 required password re-entry. Submitting `Break` instead of `break` earned 2/3 correct, 5/10 points, and a score of 5 out of 10. The two-attempt limit blocked another start. **View previous result** remained available before the retake and opened the latest completed attempt afterward. Resuming an expired attempt opened its result without consuming the remaining attempt.
+- The development migration and conversion succeeded. Conversion found zero legacy credentials.
+- Start and password-change requests share a limit of 20 per authenticated account per minute per API instance. Slow guessing and coordinated load across accounts or instances remain possible.
+
+Stop older API instances before applying `20261130200809_AssessmentPasswordHash` to the intended database. With the API's `DefaultConnection` pointing to that same database, run the one-time conversion from the repository root.
+
+```powershell
+dotnet run --project Backend/Backend.Api --no-launch-profile -- --convert-assessment-passwords
+```
+
+The command exits without serving requests or running the development seeder. The migration separates legacy plaintext from hashes, and conversion hashes the original values and clears the legacy column in one transaction. A failed run rolls back. Legacy-protected starts remain blocked until conversion succeeds or their owner explicitly changes protection. Repeating conversion skips converted rows. Start the new API after conversion. Older API binaries cannot safely serve a converted database.
+
 ## Current known issues
 
 - The full frontend TypeScript check has unrelated errors in course workspace, activity, admin, assessment, shared UI, and legacy mock-data code; the Vite production build succeeds.
@@ -138,7 +160,7 @@ Authorization changes cover `GET /api/course/{courseId}`, `GET /api/course/{cour
 
 - Lesson attachments and progress tracking are unimplemented in the student course workspace. The instructor lesson authoring workflow remains unverified.
 - Instructor attachment access, submission review, and grading. Student UI for draft attachment removal, draft cancellation, and finalized-submission withdrawal.
-- Assessment authoring, question-bank management, instructor review, password-protected participation, grouped question selection and shuffling, true/false participation, and background assessment expiry.
+- Assessment authoring, question-bank management, instructor review, detailed attempt history, grouped question selection and shuffling, true/false participation, and background assessment expiry.
 - Coding problem listings/history and the RabbitMQ/Docker judge worker.
 - Instructor assignment authoring, admin reporting, activity feed, announcements, and gradebook.
 

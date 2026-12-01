@@ -1,6 +1,6 @@
 # VP-LMS architecture
 
-Source commit `b1a3d4c81d994612b0b6bae9ff95bb2796dfd40a` · Documentation date 2026-12-01
+Source base commit `8d9ff26b96ab06c0d56f5e48c5bd43d57e7896a4` plus the 7C.1 working-tree implementation · Documentation date 2026-12-01
 
 ## Stack and ownership
 
@@ -22,6 +22,8 @@ Source commit `b1a3d4c81d994612b0b6bae9ff95bb2796dfd40a` · Documentation date 2
 
 - Assignment upload, submit and self-delete use a PostgreSQL transaction-scoped advisory lock per activity and student. Upload stages bytes and commits draft, file metadata and attachment link together. Known failures clean up staged files. A crash or ambiguous commit can leave an orphaned file.
 - Assessment start, answer-save, flag and finalization share a transaction-scoped lock per activity and student. `ParticipationQuestion` validates supported question types, projects public fields and normalizes answer data. Answer saves check the last saved version. The flag mutation writes the requested Boolean independently. Grading and final status commit together. Authorized attempt requests process expiry.
+- Assessment password management checks the intended role and course ownership through the assessment's actual activity and module, including live drafts. Password changes and removal require antiforgery. The API stores salted Argon2id hashes and exposes only `passwordRequired` as credential information. Start and password-change requests share a fixed-window limit of 20 per authenticated account per minute per API instance. This limits guessing bursts from one account on one instance. Slow guessing and coordinated load remain possible.
+- Apply `20261130200809_AssessmentPasswordHash` and run the [credential conversion procedure](../../PROJECT_STATUS.md#milestone-7c1-verification-and-rollout) with older API instances stopped. Older binaries can misread converted assessments as unprotected. The migration blocks downgrade while hashes exist.
 
 ## Coding judge
 
@@ -31,7 +33,7 @@ The pipeline is implemented in source and remains unfinished as an end-to-end fe
 
 ## Testing
 
-`Backend/Backend.Api.Tests/README.md` describes the database-free suite and the opt-in PostgreSQL suite. `Integration/WorkspaceApiFactory.cs` hosts the actual API and tests authenticate through JWT login. The integration suite uses an explicitly configured dedicated database, migrated schema and isolated fixtures. Coverage includes workspace and lesson reads, assignment access and submission modes, attachment privacy and failure recovery, and assessment authorization, timing, mixed answer persistence, flags, concurrent mutations, grading and result visibility. [PROJECT_STATUS.md](../../PROJECT_STATUS.md) records the latest reported results of 92 database-free and 124 PostgreSQL tests and distinguishes them from manual acceptance. This documentation review did not rerun the application test suites or exercise RabbitMQ/Docker.
+`Backend/Backend.Api.Tests/README.md` describes the database-free suite and the opt-in PostgreSQL suite. `Integration/WorkspaceApiFactory.cs` hosts the actual API and tests authenticate through JWT login. The integration suite uses an explicitly configured dedicated database, migrated schema and isolated fixtures. Coverage includes workspace and lesson reads, assignment access and submission modes, attachment privacy and failure recovery, and assessment authorization, timing, mixed answer persistence, flags, concurrent mutations, grading and result visibility. [PROJECT_STATUS.md](../../PROJECT_STATUS.md) records the latest reported results of 103 database-free and 130 PostgreSQL tests and distinguishes them from manual acceptance. This documentation review did not rerun the application test suites or exercise RabbitMQ/Docker.
 
 ## OpenAPI export
 

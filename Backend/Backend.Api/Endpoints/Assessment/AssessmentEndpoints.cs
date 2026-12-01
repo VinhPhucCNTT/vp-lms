@@ -28,7 +28,8 @@ public static class AssessmentEndpoints
 
         assessment.MapPost(
             "{activityId}/start",
-            HandleStart).RequireAuthorization("IsStudent").AddEndpointFilter(ValidateAntiforgeryAsync);
+            HandleStart).RequireAuthorization("IsStudent").AddEndpointFilter(ValidateAntiforgeryAsync)
+            .RequireRateLimiting(AssessmentPassword.RateLimitPolicy);
 
         assessment.MapGet(
             "{activityId}/attempt/{attemptId}",
@@ -55,7 +56,8 @@ public static class AssessmentEndpoints
         assessment.MapGet("{activityId}/password", HandleGetPassword)
             .RequireAuthorization("IsInstructor");
         assessment.MapPost("{activityId}/password", HandleSetPassword)
-            .RequireAuthorization("IsInstructor");
+            .RequireAuthorization("IsInstructor").AddEndpointFilter(ValidateAntiforgeryAsync)
+            .RequireRateLimiting(AssessmentPassword.RateLimitPolicy);
 
         // assessment.MapPost("{activityId}/set-answer", HandleSetAnswer);
 
@@ -91,13 +93,22 @@ public static class AssessmentEndpoints
     }
 
     private static async Task<IResult> HandleStart(string activityId, SqidsEncoder<long> sqidsEncoder,
-        IAssessmentAttemptService attemptService, CancellationToken ct)
+        [FromBody] StartAssessmentRequest? request, IAssessmentAttemptService attemptService, CancellationToken ct)
     {
         var activity = sqidsEncoder.Decode(activityId);
         if (activity.Count != 1)
             return TypedResults.BadRequest();
 
-        var result = await attemptService.StartAsync(activity[0], ct);
+        long? previousAttemptId = null;
+        if (request?.PreviousAttemptSqid is { } previousSqid)
+        {
+            var previous = sqidsEncoder.Decode(previousSqid);
+            if (previous.Count != 1)
+                return TypedResults.BadRequest(new Error("assessment.invalid_attempt", "The previous attempt identifier is invalid."));
+            previousAttemptId = previous[0];
+        }
+
+        var result = await attemptService.StartAsync(activity[0], request?.Password, previousAttemptId, ct);
         if (!result.IsSuccess)
             return AttemptError(result.Error!);
 
@@ -164,7 +175,7 @@ public static class AssessmentEndpoints
     private static IResult AttemptError(Error error) => error.Code switch
     {
         "notfound" => TypedResults.NotFound(error.Message),
-        "answer.conflict" => TypedResults.Conflict(error),
+        "answer.conflict" or "assessment.attempt_changed" => TypedResults.Conflict(error),
         _ => TypedResults.BadRequest(error)
     };
 
@@ -283,8 +294,6 @@ public static class AssessmentEndpoints
         HandleGetPassword(
             string activityId,
             SqidsEncoder<long> sqidsEncoder,
-            ICourseService courseService,
-            ICourseAuthorization auth,
             IAssessmentService assessmentService,
             CancellationToken ct)
     {
@@ -292,11 +301,7 @@ public static class AssessmentEndpoints
         if (decoded.Count != 1)
             return TypedResults.BadRequest();
 
-        var course = await courseService.GetFromModuleAsync(decoded[0], ct);
-        if (course is null || !await auth.IsCourseOwnerAsync(course))
-            return TypedResults.NotFound("Course not found.");
-
-        var result = await assessmentService.GetPasswordAsync(decoded[0], ct);
+        var result = await assessmentService.GetPasswordStatusAsync(decoded[0], ct);
         return result.IsSuccess
             ? TypedResults.Ok(result.Value)
             : TypedResults.NotFound(result.Error!.Message);
@@ -308,18 +313,12 @@ public static class AssessmentEndpoints
             string activityId,
             [FromBody] string password,
             SqidsEncoder<long> sqidsEncoder,
-            ICourseService courseService,
-            ICourseAuthorization auth,
             IAssessmentService assessmentService,
             CancellationToken ct)
     {
         var decoded = sqidsEncoder.Decode(activityId);
         if (decoded.Count != 1)
             return TypedResults.BadRequest();
-
-        var course = await courseService.GetFromModuleAsync(decoded[0], ct);
-        if (course is null || !await auth.IsCourseOwnerAsync(course))
-            return TypedResults.NotFound("Course not found.");
 
         var result = await assessmentService.SetPasswordAsync(decoded[0], password, ct);
         return result.IsSuccess

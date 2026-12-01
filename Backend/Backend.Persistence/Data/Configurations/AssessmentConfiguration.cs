@@ -8,7 +8,8 @@ public class AssessmentConfiguration : IEntityTypeConfiguration<Assessment>
 {
     public void Configure(EntityTypeBuilder<Assessment> builder)
     {
-        builder.ToTable("assessments");
+        builder.ToTable("assessments", table => table.HasCheckConstraint(
+            "ck_assessments_one_access_credential", "access_password IS NULL OR access_password_hash IS NULL"));
 
         builder.HasKey(x => x.Id);
 

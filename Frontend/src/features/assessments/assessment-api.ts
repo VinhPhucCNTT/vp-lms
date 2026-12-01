@@ -49,6 +49,8 @@ export interface AssessmentDetailDto {
   latestAttemptStatus: string | null;
   latestAttemptSqid: string | null;
   participationUnavailableReason: string | null;
+  passwordRequired: boolean;
+  latestCompletedAttemptSqid: string | null;
 }
 
 export interface AssessmentListDto {
@@ -61,6 +63,8 @@ export interface AssessmentListDto {
   latestAttemptStatus: string | null;
   latestAttemptSqid: string | null;
   participationUnavailableReason: string | null;
+  passwordRequired: boolean;
+  latestCompletedAttemptSqid: string | null;
 }
 
 export interface AssessmentAttemptStartDto {
@@ -146,7 +150,9 @@ export interface StudentAssessmentSummaryDto {
   bestScore: number | null;
   bestMaxScore: number;
   attemptsUsed: number;
-  latestAttemptSqid: string | null;
+  latestCompletedAttemptSqid: string | null;
+  passwordRequired: boolean;
+  canRetake: boolean;
   questionCount: number;
 }
 
@@ -267,15 +273,24 @@ export const assessmentApi = {
   // Student: list assessments with status and attempt info
   async getStudentAssessments(): Promise<StudentAssessmentSummaryDto[]> {
     const dtos = await api.get<AssessmentListDto[]>("/api/assessments/");
-    return dtos.map((dto) => ({
-      assessment: mapBackendAssessment(dto),
-      status: getAvailabilityStatus(dto),
-      bestScore: dto.bestScore ?? null,
-      bestMaxScore: dto.bestMaxScore ?? 0,
-      attemptsUsed: dto.attemptsUsed,
-      questionCount: dto.questionCount,
-      latestAttemptSqid: dto.latestAttemptSqid,
-    }));
+    return dtos.map((dto) => {
+      const status = getAvailabilityStatus(dto);
+      const now = Date.now();
+      return {
+        assessment: mapBackendAssessment(dto),
+        status,
+        bestScore: dto.bestScore ?? null,
+        bestMaxScore: dto.bestMaxScore ?? 0,
+        attemptsUsed: dto.attemptsUsed,
+        questionCount: dto.questionCount,
+        latestCompletedAttemptSqid: dto.latestCompletedAttemptSqid,
+        passwordRequired: dto.passwordRequired,
+        canRetake: status === "completed" && dto.attemptsUsed < dto.info.maxAttempts &&
+          !dto.participationUnavailableReason &&
+          (!dto.info.availableFrom || now >= Date.parse(dto.info.availableFrom)) &&
+          (!dto.info.availableUntil || now < Date.parse(dto.info.availableUntil)),
+      };
+    });
   },
 
   // Student: get assessment discovery/detail data
@@ -283,9 +298,9 @@ export const assessmentApi = {
     return api.get<AssessmentDetailDto>(`/api/assessments/${activityId}`);
   },
 
-  // Student: create or resume the authenticated student's attempt
-  async startAssessment(activityId: string): Promise<AssessmentAttemptStartDto> {
-    return api.post<AssessmentAttemptStartDto>(`/api/assessments/${activityId}/start`);
+  // Student: start an attempt. A retake acknowledges the previous result.
+  async startAssessment(activityId: string, request: { password?: string; previousAttemptSqid?: string }): Promise<AssessmentAttemptStartDto> {
+    return api.post<AssessmentAttemptStartDto>(`/api/assessments/${activityId}/start`, request);
   },
 
   // Student: read the persisted attempt state for the current student

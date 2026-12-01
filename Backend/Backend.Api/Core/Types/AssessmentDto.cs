@@ -24,7 +24,9 @@ public record AssessmentResponse(
     int AttemptsUsed = 0,
     string? LatestAttemptStatus = null,
     string? LatestAttemptSqid = null,
-    string? ParticipationUnavailableReason = null
+    string? ParticipationUnavailableReason = null,
+    bool PasswordRequired = false,
+    string? LatestCompletedAttemptSqid = null
 );
 
 public record AssessmentListResponse(
@@ -36,8 +38,19 @@ public record AssessmentListResponse(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] decimal? BestMaxScore,
     string? LatestAttemptStatus,
     string? LatestAttemptSqid,
-    string? ParticipationUnavailableReason
+    string? ParticipationUnavailableReason,
+    bool PasswordRequired,
+    string? LatestCompletedAttemptSqid
 );
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class StartAssessmentRequest
+{
+    public string? Password { get; init; }
+    public string? PreviousAttemptSqid { get; init; }
+}
+
+public record AssessmentPasswordStatus(bool PasswordRequired);
 
 public record AssessmentQuestionInfo(
     QuestionType QuestionType,
