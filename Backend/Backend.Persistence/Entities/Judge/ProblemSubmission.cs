@@ -14,6 +14,8 @@ public class ProblemSubmission : BaseEntity, ISoftDeletable
     public required string SubmittedCode { get; set; }
     public SubmissionStatus Status { get; set; } = SubmissionStatus.Queued;
     public string? CompileError { get; set; }
+    public Guid? DispatchToken { get; set; }
+    public DateTime? WorkExpiresAt { get; set; }
 
     public bool IsDeleted { get; set; } = false;
     public DateTime? DeletedAt { get; set; }

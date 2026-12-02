@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Backend.Api.Core.Types;
 using Backend.Persistence.Entities.Judge;
+using Backend.Persistence.Judge;
 using Sqids;
 
 namespace Backend.Api.Tests.Core;

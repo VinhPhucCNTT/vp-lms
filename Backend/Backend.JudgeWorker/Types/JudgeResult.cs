@@ -1,20 +1,16 @@
 using Backend.Persistence.Entities.Judge;
+using Backend.Persistence.Judge;
 
 namespace Backend.JudgeWorker.Types;
 
-public sealed record TestCaseResult(
-    int Idx,
-    bool IsAccepted,
-    double ExecutionTimeMs,
-    int MemoryUsedKb
-);
+public sealed record JudgeResult(SubmissionStatus Status, IReadOnlyList<JudgeCaseOutcome> Outcomes);
 
-public sealed record JudgeResult(
-    SubmissionStatus Status,
-    double ExecutionTimeMs,
-    int? ErrorTestIdx = null,
-    List<TestCaseResult>? Results = null,
-    string? CompileError = null,
-    string? RuntimeOutput = null,
-    string? RuntimeError = null
-);
+internal enum PythonCaseStatus { Exited, TimedOut, OutputLimit, InfrastructureError }
+
+internal sealed record PythonCaseResult(PythonCaseStatus Status, int ExitCode = 0, string? Stdout = null,
+    bool CleanupUnconfirmed = false);
+
+internal sealed class JudgeInfrastructureException : Exception
+{
+    public JudgeInfrastructureException(string safeReason) : base(safeReason) { }
+}

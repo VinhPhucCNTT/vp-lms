@@ -8,9 +8,17 @@ public class ProblemTestResultConfiguration : IEntityTypeConfiguration<ProblemTe
 {
     public void Configure(EntityTypeBuilder<ProblemTestResult> builder)
     {
-        builder.ToTable("problem_test_results");
+        builder.ToTable("problem_test_results", table => table.HasCheckConstraint(
+            "ck_problem_test_results_capture",
+            "(captured_order IS NULL AND captured_visible IS NULL AND is_accepted IS NOT NULL) OR " +
+            "(captured_order IS NOT NULL AND captured_visible IS NOT NULL)"));
 
         builder.HasKey(x => x.Id);
+        builder.HasIndex(x => x.SubmissionId);
+        builder.HasIndex(x => new { x.SubmissionId, x.TestCaseId }).IsUnique()
+            .HasFilter("is_deleted = false AND captured_order IS NOT NULL");
+        builder.HasIndex(x => new { x.SubmissionId, x.CapturedOrder }).IsUnique()
+            .HasFilter("is_deleted = false AND captured_order IS NOT NULL");
 
         // builder.Property(x => x.Status)
         //     .IsRequired()

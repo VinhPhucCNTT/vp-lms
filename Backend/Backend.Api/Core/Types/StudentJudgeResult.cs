@@ -1,5 +1,4 @@
-using System.Globalization;
-using System.Text;
+using Backend.Persistence.Judge;
 using Backend.Persistence.Entities.Judge;
 using Sqids;
 
@@ -7,8 +6,6 @@ namespace Backend.Api.Core.Types;
 
 internal static class StudentJudgeResult
 {
-    internal const int MaxDiagnosticCharacters = 2048;
-
     internal static string Status(SubmissionStatus status) => status switch
     {
         SubmissionStatus.Queued => "Queued",
@@ -35,21 +32,5 @@ internal static class StudentJudgeResult
 
     internal static VisibleProblemTestResultResponse VisibleCase(SqidsEncoder<long> sqids, long testCaseId,
         bool? passed, string? stdout, string? runtimeDiagnostic) =>
-        new(sqids.Encode(testCaseId), Outcome(passed), Sanitize(stdout), Sanitize(runtimeDiagnostic));
-
-    private static string? Sanitize(string? text)
-    {
-        if (text is null)
-            return null;
-
-        var result = new StringBuilder(Math.Min(text.Length, MaxDiagnosticCharacters));
-        foreach (var rune in text.AsSpan(0, Math.Min(text.Length, MaxDiagnosticCharacters)).EnumerateRunes())
-        {
-            var category = Rune.GetUnicodeCategory(rune);
-            if (rune.Value is '\n' or '\r' or '\t' || category is not (UnicodeCategory.Control or UnicodeCategory.Format))
-                result.Append(rune.ToString());
-        }
-
-        return result.ToString();
-    }
+        new(sqids.Encode(testCaseId), Outcome(passed), JudgeStudentDiagnostics.Sanitize(stdout), JudgeStudentDiagnostics.Sanitize(runtimeDiagnostic));
 }

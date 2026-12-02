@@ -6,9 +6,14 @@ namespace Backend.Persistence.Data.Configurations;
 
 public class ProblemSubmissionConfiguration : IEntityTypeConfiguration<ProblemSubmission>
 {
+    public const string OneActiveSubmissionIndex = "ux_problem_submissions_one_live_active_per_user";
+
     public void Configure(EntityTypeBuilder<ProblemSubmission> builder)
     {
-        builder.ToTable("problem_submissions");
+        builder.ToTable("problem_submissions", table => table.HasCheckConstraint(
+            "ck_problem_submissions_live_active_lease",
+            "is_deleted OR status NOT IN ('Queued', 'Running') OR " +
+            "(dispatch_token IS NOT NULL AND dispatch_token <> '00000000-0000-0000-0000-000000000000' AND work_expires_at IS NOT NULL)"));
 
         builder.HasKey(x => x.Id);
 
@@ -26,6 +31,12 @@ public class ProblemSubmissionConfiguration : IEntityTypeConfiguration<ProblemSu
             .HasConversion<string>();
 
         builder.HasIndex(x => new { x.ProblemId, x.UserId });
+        builder.HasIndex(x => x.UserId);
+        builder.HasIndex(x => x.UserId, OneActiveSubmissionIndex)
+            .HasDatabaseName(OneActiveSubmissionIndex)
+            .IsUnique()
+            .HasFilter("is_deleted = false AND status IN ('Queued', 'Running')");
+        builder.HasIndex(x => x.DispatchToken).IsUnique().HasFilter("dispatch_token IS NOT NULL");
 
         builder.HasOne(x => x.Problem)
             .WithMany(c => c.Submissions)

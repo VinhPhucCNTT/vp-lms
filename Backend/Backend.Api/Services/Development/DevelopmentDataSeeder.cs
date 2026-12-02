@@ -1,5 +1,6 @@
 using Backend.Api.Core.Types;
 using Backend.Persistence.Entities.Judge;
+using Backend.Persistence.Judge;
 using System.Text.Json;
 using Backend.Persistence.Data;
 using Backend.Persistence.Entities.Assessments;

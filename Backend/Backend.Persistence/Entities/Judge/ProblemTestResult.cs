@@ -8,7 +8,9 @@ public class ProblemTestResult : BaseEntity, ISoftDeletable
     public long SubmissionId { get; set; }
     public long TestCaseId { get; set; }
 
-    public bool IsAccepted { get; set; }
+    public bool? IsAccepted { get; set; }
+    public int? CapturedOrder { get; set; }
+    public bool? CapturedVisible { get; set; }
 
     public string? RuntimeOutput { get; set; } // stdout, null means same as test case
     public string? RuntimeError { get; set; } // stderr

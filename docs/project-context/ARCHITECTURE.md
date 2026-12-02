@@ -1,6 +1,6 @@
 # VP-LMS architecture
 
-Source commit `612c35016ec531d5e8493aec49c5af5dfd82fd11` · Documentation date 2026-12-02
+Source commit `e5fd1e1dbada84bda67cdd06a6baf9b719be65ee` · Documentation date 2026-12-02
 
 ## Stack and ownership
 
@@ -28,13 +28,15 @@ Source commit `612c35016ec531d5e8493aec49c5af5dfd82fd11` · Documentation date 2
 
 ## Coding judge
 
-`Endpoints/CodingProblemEndpoints.cs` exposes problem-related operations. `Endpoints/JudgeSubmissionEndpoints.cs` and `Services/Submissions/ProblemSubmissionService.cs` implement submission creation, RabbitMQ publication of the persisted submission ID and single-submission retrieval. In the separate worker, `Services/RabbitMqConsumer.cs` dispatches to `SubmissionProcessor.cs`, which loads the submission and writes results. `JudgeService.cs` and `DockerRunner.cs` handle compilation and test execution using language images under `Docker/`.
+`CodingProblemEndpoints` and `JudgeSubmissionEndpoints` enforce a Student role and current student enrollment through the live, published course, module, and Problem activity. Closing enrollment preserves current access. Student DTOs expose visible examples, trusted profile choices, and owned existing submissions. Submission reads enforce activity association when the route includes it and return private, non-cacheable responses.
 
-The pipeline is incomplete. Submission creation uses an unawaited profile query, API polling uses a terminal-state predicate that is always true, and frontend polling expects `pending` while the backend starts at `Queued`. Submission retrieval lacks a caller filter. Test-case reads return all inputs and expected outputs to authenticated callers for published activities. The runner omits container stdin attachment. Course-level problem listing and student submission history have empty frontend adapters. See [FRONTEND_MAP.md](FRONTEND_MAP.md).
+Submission POST validates antiforgery, the problem-specific trusted profile, and source text up to 65,536 UTF-8 bytes. Valid requests return HTTP 503 with `judge.execution_unavailable` before persistence. The API publisher and Development judge-test route were removed. Compiler and problem management routes are intentionally unmapped. Development seeds a trusted Python profile for Add Two Numbers. Python execution remains unverified.
+
+The legacy worker still registers a RabbitMQ consumer and has Docker execution code. Keep it stopped until repaired, particularly where old queue messages may exist. Actual judge dispatch, execution, and frontend participation are deferred. See [FRONTEND_MAP.md](FRONTEND_MAP.md).
 
 ## Testing
 
-`Backend/Backend.Api.Tests/README.md` describes the database-free suite and the opt-in PostgreSQL suite. `Integration/WorkspaceApiFactory.cs` hosts the actual API and tests authenticate through JWT login. The integration suite uses an explicitly configured dedicated database, migrated schema and isolated fixtures. Coverage includes workspace and lesson reads, assignment access and submission modes, attachment privacy and failure recovery, and assessment authorization, timing, mixed answer persistence, flags, concurrent mutations, grading, result visibility, grouped selection and true/false contracts. [PROJECT_STATUS.md](../../PROJECT_STATUS.md) records 136 database-free and 141 PostgreSQL integration tests passed, successful Release and Vite production builds, 97 existing TypeScript diagnostics, disposable fresh, upgrade and repeat seed checks, and manual student acceptance through 7D. This documentation review did not rerun the application test suites or exercise RabbitMQ/Docker.
+`Backend/Backend.Api.Tests/README.md` describes the database-free suite and the opt-in PostgreSQL suite. `Integration/WorkspaceApiFactory.cs` hosts the actual API and tests authenticate through JWT login. The integration suite uses an explicitly configured dedicated database, migrated schema and isolated fixtures. Coverage includes workspace and lesson reads, assignment access and submission modes, attachment privacy and failure recovery, and assessment authorization, timing, mixed answer persistence, flags, concurrent mutations, grading, result visibility, grouped selection and true/false contracts. Coding coverage includes authorization, profile and source validation, safe result projection, and disabled execution. The 8A.1 baseline passed 143 database-free and 157 PostgreSQL integration tests, the backend solution Release build, and disposable fresh, upgrade, and repeat checks. Manual API acceptance covered the development migration, detail access, validation, and denied access. The last frontend verification is the 7D Vite build with 97 existing TypeScript diagnostics. [PROJECT_STATUS.md](../../PROJECT_STATUS.md#milestone-8a1-verification)
 
 ## OpenAPI export
 

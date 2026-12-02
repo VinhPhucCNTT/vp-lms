@@ -1,244 +1,293 @@
-using System.Diagnostics;
-using Backend.Judge.Contracts;
-using Backend.Persistence.Entities.Judge;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Backend.JudgeWorker.Configuration;
+using Backend.JudgeWorker.Types;
+using Backend.Persistence.Judge;
+using Microsoft.Extensions.Options;
 
 namespace Backend.JudgeWorker.Services;
 
-public interface IDockerRunner
+internal interface IDockerRunner
 {
-    Task<DockerExecutionResult> CompileAsync(
-        CompilerProfile profile,
-        string imageName,
-        string workspace,
-        int? memoryLimitMb,
-        CancellationToken ct);
-
-    Task<DockerExecutionResult> ExecuteAsync(
-        CompilerProfile profile,
-        string imageName,
-        string workspace,
-        string input,
-        int timeLimitMs,
-        int memoryLimitMb,
-        CancellationToken ct);
+    Task<IPythonWorkspace> OpenAsync(string source, CancellationToken ct);
 }
 
-public sealed class DockerRunner(
-    ILogger<DockerRunner> logger)
-    : IDockerRunner
+internal interface IPythonWorkspace : IAsyncDisposable
 {
-    public async Task<DockerExecutionResult> CompileAsync(
-        CompilerProfile profile,
-        string imageName,
-        string workspace,
-        int? memoryLimitMb = null,
-        CancellationToken ct = default)
+    Task<PythonCaseResult> RunAsync(string input, int memoryMb, TimeSpan programLimit, CancellationToken ct);
+}
+
+internal sealed class DockerRunner(IOptions<JudgeOptions> settings, ILogger<DockerRunner> logger) : IDockerRunner
+{
+    private static readonly Regex ContainerId = new("\\A[a-f0-9]{64}\\z", RegexOptions.CultureInvariant);
+    private static readonly UnixFileMode WorkspaceMode =
+        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+    private const string HostLock = "/run/lock/vp-lms-python-judge/host.lock";
+
+    private readonly JudgeOptions options = settings.Value;
+    private readonly IDockerCli cli = new DockerCli();
+    private int quarantined;
+    internal bool IsQuarantined => Volatile.Read(ref quarantined) != 0;
+
+    internal DockerRunner(IOptions<JudgeOptions> settings, ILogger<DockerRunner> logger, IDockerCli cli) : this(settings, logger)
+        => this.cli = cli;
+
+    public async Task<IPythonWorkspace> OpenAsync(string source, CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(profile.CompileCmd))
-        {
-            logger.LogError("Profile {ProfileName} has no compile cmd defined.", profile.Name);
-            return new DockerExecutionResult(
-                ExitCode: 0,
-                StandardOutput: "",
-                StandardError: "",
-                ExecutionTimeMs: 0,
-                TimedOut: false);
-        }
+        if (!OperatingSystem.IsLinux() || !options.ValidHostConfiguration || IsQuarantined ||
+            JudgeSource.Validate(source) != JudgeSourceValidation.Valid)
+            throw new JudgeInfrastructureException("The dedicated Linux judge host is unavailable or quarantined.");
 
-        var arguments = BuildDockerArguments(
-            imageName,
-            workspace,
-            profile.CompileCmd,
-            memoryLimitMb);
-
-        if (logger.IsEnabled(LogLevel.Information))
-            logger.LogInformation("Arguments constructed: {Args}", arguments);
-
-        return await RunDockerAsync(
-            arguments,
-            timeoutMs: 30_000,
-            input: null,
-            ct);
-    }
-
-    public async Task<DockerExecutionResult> ExecuteAsync(
-        CompilerProfile profile,
-        string imageName,
-        string workspace,
-        string input,
-        int timeLimitMs,
-        int memoryLimitMb,
-        CancellationToken ct = default)
-    {
-        var arguments = BuildDockerArguments(
-            imageName,
-            workspace,
-            profile.RunCmd,
-            memoryLimitMb);
-
-        if (logger.IsEnabled(LogLevel.Information))
-            logger.LogInformation("Arguments constructed: {Args}", arguments);
-
+        EnsureRealDirectory(Path.GetDirectoryName(HostLock)!);
+        if (File.GetAttributes(HostLock).HasFlag(FileAttributes.ReparsePoint))
+            throw new JudgeInfrastructureException("The judge host lock must be a regular file.");
+        var hostLock = new FileStream(HostLock, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var root = Path.Combine(Path.GetFullPath(options.WorkspaceRoot), $"vp-lms-python-{options.InstallationId:N}");
+        string? workspace = null;
         try
         {
-            return await RunDockerAsync(
-                arguments,
-                timeoutMs: timeLimitMs,
-                input,
-                ct);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-    }
-
-    private static List<string> BuildDockerArguments(
-        string imageName,
-        string workspace,
-        string command,
-        int? memoryLimitMb = null)
-    {
-        var containerName =
-            $"judge-{Guid.NewGuid():N}";
-
-        var arguments = new List<string>
-        {
-            "run",
-            "--rm",
-
-            "--name",
-            containerName,
-
-            "--network",
-            "none",
-
-            "--cpus",
-            "1",
-
-            "--pids-limit",
-            "64",
-
-            "--cap-drop",
-            "ALL",
-
-            "--security-opt",
-            "no-new-privileges",
-
-            "--mount",
-            $"type=bind,source={workspace},target=/workspace",
-
-            "--workdir",
-            "/workspace"
-        };
-
-        if (memoryLimitMb.HasValue)
-        {
-            arguments.Add("--memory");
-            arguments.Add($"{memoryLimitMb.Value}m");
-        }
-
-        arguments.Add(imageName);
-
-        arguments.Add("sh");
-        arguments.Add("-c");
-        arguments.Add(command);
-
-        return arguments;
-    }
-
-    private static async Task<DockerExecutionResult> RunDockerAsync(
-        List<string> arguments,
-        int timeoutMs,
-        string? input,
-        CancellationToken ct)
-    {
-        var stopwatch =
-            Stopwatch.StartNew();
-
-        var startInfo =
-            new ProcessStartInfo
+            EnsureRealDirectory(options.WorkspaceRoot);
+            VerifyHostInstallation(hostLock, root);
+            Directory.CreateDirectory(root, WorkspaceMode);
+            EnsureRealDirectory(root);
+            DockerIsolation.VerifyHost(await RequiredAsync(["info", "--format", "{{json .}}"], ct));
+            using (var reconciliation = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                FileName = "docker",
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                RedirectStandardInput = true,
-                CreateNoWindow = true
-            };
-        foreach (var argument in arguments)
-        {
-            startInfo.ArgumentList.Add(argument);
+                reconciliation.CancelAfter(JudgeOptions.CleanupBudget);
+                await ReconcileAsync(root, reconciliation.Token);
+            }
+            DockerIsolation.VerifyImage(await RequiredAsync(
+                ["image", "inspect", "--format", "{{json .}}", options.PythonImageId], ct), options.PythonImageId);
+
+            workspace = Path.Combine(root, $"run-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(workspace, WorkspaceMode);
+            var sourceFile = Path.Combine(workspace, TrustedCompilerProfiles.PythonSourceFile);
+            await File.WriteAllTextAsync(sourceFile, source, new UTF8Encoding(false), ct);
+            File.SetUnixFileMode(sourceFile, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+            return new Workspace(this, root, workspace, sourceFile, hostLock);
         }
-
-        using var process =
-            new Process
-            {
-                StartInfo = startInfo
-            };
-        process.Start();
-
-        if (input is not null)
-        {
-            await process.StandardInput.WriteAsync(input);
-        }
-        process.StandardInput.Close();
-
-        using var timeoutCts =
-            CancellationTokenSource.CreateLinkedTokenSource(
-                ct);
-        timeoutCts.CancelAfter(timeoutMs);
-
-        try
-        {
-            await process.WaitForExitAsync(
-                timeoutCts.Token);
-        }
-        catch (OperationCanceledException)
+        catch
         {
             try
             {
-                if (!process.HasExited)
-                {
-                    process.Kill(
-                        entireProcessTree: true);
-                }
+                if (workspace is not null)
+                    DeleteWorkspace(workspace);
             }
             catch
             {
-                // Process may have already exited.
+                Quarantine("Python judge workspace cleanup failed.");
             }
-
-            // The judge's time limit expired.
-            if (!ct.IsCancellationRequested)
+            finally
             {
-                stopwatch.Stop();
-
-                return new DockerExecutionResult(
-                    ExitCode: -1,
-                    StandardOutput: "",
-                    StandardError: "",
-                    ExecutionTimeMs: stopwatch.Elapsed.TotalMilliseconds,
-                    TimedOut: true);
+                hostLock.Dispose();
             }
-
-            // The worker itself is shutting down.
             throw;
         }
+    }
 
-        var stdout =
-            await process.StandardOutput.ReadToEndAsync(ct);
+    internal async Task<PythonCaseResult> RunCaseAsync(string root, string sourceFile, string input, int memoryMb,
+        TimeSpan programLimit, CancellationToken job)
+    {
+        if (IsQuarantined)
+            return new PythonCaseResult(PythonCaseStatus.InfrastructureError);
 
-        var stderr =
-            await process.StandardError.ReadToEndAsync(ct);
+        job.ThrowIfCancellationRequested();
+        var name = $"vp-lms-python-{options.InstallationId:N}-{Guid.NewGuid():N}";
+        var intent = Path.Combine(root, name);
+        using (var marker = new FileStream(intent, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            marker.WriteByte(1);
+            marker.Flush(flushToDisk: true);
+        }
 
-        stopwatch.Stop();
+        string? id = null;
+        var verdict = new PythonCaseResult(PythonCaseStatus.InfrastructureError);
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(job);
+        startup.CancelAfter(options.StartupMilliseconds);
+        try
+        {
+            var created = await cli.RunAsync(DockerIsolation.CreateArguments(options, name, sourceFile, memoryMb), startup.Token);
+            if (created.ExitCode == 0 && ContainerId.IsMatch(created.Stdout.Trim()))
+            {
+                id = created.Stdout.Trim();
+                var config = await RequiredAsync(["container", "inspect", "--format", "{{json .}}", id], startup.Token);
+                DockerIsolation.VerifyContainer(config, options, name, sourceFile, memoryMb);
+                verdict = await cli.AttachAsync(id, input, programLimit, options.StdoutBytes, options.StderrBytes, startup.Token, job);
+                if (verdict.Status == PythonCaseStatus.Exited)
+                    await VerifyExitAsync(id, verdict.ExitCode, job);
+            }
+        }
+        catch (Exception error)
+        {
+            var reason = error is JudgeInfrastructureException ? error.Message : error.GetType().Name;
+            logger.LogWarning("Python judge case did not complete for {ContainerName}. Reason {Reason}", name, reason);
+            verdict = new PythonCaseResult(PythonCaseStatus.InfrastructureError);
+        }
+        finally
+        {
+            using var cleanup = new CancellationTokenSource(JudgeOptions.CleanupBudget);
+            try
+            {
+                var found = await InventoryAsync(cleanup.Token);
+                if (found.TryGetValue(name, out var actual))
+                {
+                    if (id is not null && id != actual)
+                        throw new JudgeInfrastructureException("Judge container identity changed during cleanup.");
+                    await RemoveAsync(name, actual, cleanup.Token);
+                }
+                else
+                {
+                    throw new JudgeInfrastructureException("The Docker create or removal state could not be confirmed.");
+                }
+                File.Delete(intent);
+            }
+            catch
+            {
+                Quarantine("Python judge container cleanup could not be confirmed.");
+                verdict = verdict with { CleanupUnconfirmed = true };
+            }
+        }
+        return verdict;
+    }
 
-        return new DockerExecutionResult(
-            process.ExitCode,
-            stdout,
-            stderr,
-            (long)stopwatch.Elapsed.TotalMilliseconds,
-            false);
+    private async Task VerifyExitAsync(string id, int exitCode, CancellationToken ct)
+    {
+        var json = await RequiredAsync(["container", "inspect", "--format", "{{json .State}}", id], ct);
+        using var doc = JsonDocument.Parse(json);
+        var state = doc.RootElement;
+        if (state.GetProperty("Status").GetString() != "exited" ||
+            state.GetProperty("ExitCode").GetInt32() != exitCode ||
+            !string.IsNullOrEmpty(state.GetProperty("Error").GetString()))
+            throw new JudgeInfrastructureException("Docker did not confirm the Python program exit.");
+    }
+
+    internal async Task ReconcileAsync(string root, CancellationToken ct)
+    {
+        var inventory = await InventoryAsync(ct);
+        foreach (var marker in Directory.EnumerateFiles(root, "vp-lms-python-*"))
+        {
+            var name = Path.GetFileName(marker);
+            if (!OwnedName(name) || !inventory.ContainsKey(name) || File.GetAttributes(marker).HasFlag(FileAttributes.ReparsePoint))
+                throw new JudgeInfrastructureException("An earlier Docker mutation is unconfirmed. Operator reconciliation is required.");
+        }
+
+        foreach (var (name, id) in inventory)
+        {
+            await RemoveAsync(name, id, ct);
+            File.Delete(Path.Combine(root, name));
+        }
+
+        foreach (var workspace in Directory.EnumerateDirectories(root, "run-*"))
+        {
+            if (!Guid.TryParseExact(Path.GetFileName(workspace)[4..], "N", out _))
+                throw new JudgeInfrastructureException("Unexpected judge workspace name.");
+            DeleteWorkspace(workspace);
+        }
+    }
+
+    private async Task<Dictionary<string, string>> InventoryAsync(CancellationToken ct)
+    {
+        var output = await RequiredAsync(["ps", "--all", "--no-trunc", "--filter",
+            $"label={DockerIsolation.Label}={options.InstallationId:N}", "--format", "{{.ID}} {{.Names}}"], ct);
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var entry = line.Split(' ');
+            if (entry.Length != 2 || !ContainerId.IsMatch(entry[0]) || !OwnedName(entry[1]))
+                throw new JudgeInfrastructureException("An installation label is attached to an unexpected Docker resource.");
+            result.Add(entry[1], entry[0]);
+        }
+        return result;
+    }
+
+    private async Task RemoveAsync(string name, string id, CancellationToken ct)
+    {
+        await cli.RunAsync(["rm", "--force", id], ct);
+        if ((await InventoryAsync(ct)).ContainsKey(name))
+            throw new JudgeInfrastructureException("The judge container still appears in Docker inventory.");
+        var byId = await RequiredAsync(["ps", "--all", "--no-trunc", "--filter", $"id={id}", "--format", "{{.ID}}"], ct);
+        if (!string.IsNullOrWhiteSpace(byId))
+            throw new JudgeInfrastructureException("The judge container ID still appears in Docker inventory.");
+    }
+
+    private bool OwnedName(string name)
+    {
+        var prefix = $"vp-lms-python-{options.InstallationId:N}-";
+        return name.StartsWith(prefix, StringComparison.Ordinal) && Guid.TryParseExact(name[prefix.Length..], "N", out _);
+    }
+
+    private async Task<string> RequiredAsync(string[] args, CancellationToken ct)
+    {
+        var result = await cli.RunAsync(args, ct);
+        if (result.ExitCode != 0)
+            throw new JudgeInfrastructureException($"Docker {args[0]} failed.");
+        return result.Stdout;
+    }
+
+    private static void EnsureRealDirectory(string path)
+    {
+        for (var directory = new DirectoryInfo(path); directory is not null; directory = directory.Parent)
+        {
+            if (!directory.Exists || directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                throw new JudgeInfrastructureException("The judge requires a real local directory tree.");
+        }
+    }
+
+    private static void DeleteWorkspace(string workspace)
+    {
+        EnsureRealDirectory(workspace);
+        var source = Path.Combine(workspace, TrustedCompilerProfiles.PythonSourceFile);
+        if (File.Exists(source))
+            File.Delete(source);
+        Directory.Delete(workspace);
+    }
+
+    private void VerifyHostInstallation(FileStream hostLock, string root)
+    {
+        var expected = Encoding.UTF8.GetBytes($"{options.InstallationId:N}\n{root}\n");
+        if (hostLock.Length == 0)
+        {
+            hostLock.Write(expected);
+            hostLock.Flush(flushToDisk: true);
+            return;
+        }
+
+        if (hostLock.Length != expected.Length)
+            throw new JudgeInfrastructureException("This host is bound to a different installation or workspace.");
+        var actual = new byte[expected.Length];
+        hostLock.ReadExactly(actual);
+        if (!actual.AsSpan().SequenceEqual(expected))
+            throw new JudgeInfrastructureException("This host is bound to a different installation or workspace.");
+    }
+
+    private void Quarantine(string safeReason)
+    {
+        Volatile.Write(ref quarantined, 1);
+        logger.LogError("{Reason} Installation {InstallationId} is blocked.", safeReason, options.InstallationId);
+    }
+
+    private sealed class Workspace(DockerRunner owner, string root, string directory, string source, FileStream hostLock) : IPythonWorkspace
+    {
+        public Task<PythonCaseResult> RunAsync(string input, int memoryMb, TimeSpan programLimit, CancellationToken ct) =>
+            owner.RunCaseAsync(root, source, input, memoryMb, programLimit, ct);
+
+        public ValueTask DisposeAsync()
+        {
+            try
+            {
+                DeleteWorkspace(directory);
+            }
+            catch
+            {
+                owner.Quarantine("Python judge workspace cleanup failed.");
+                throw new JudgeInfrastructureException("Python judge workspace cleanup failed.");
+            }
+            finally
+            {
+                hostLock.Dispose();
+            }
+            return ValueTask.CompletedTask;
+        }
     }
 }

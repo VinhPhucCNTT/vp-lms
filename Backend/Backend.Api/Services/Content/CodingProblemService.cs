@@ -2,6 +2,7 @@ using Backend.Api.Core.Authorization;
 using Backend.Api.Core.Types;
 using Backend.Api.Services.Common;
 using Backend.Persistence.Data;
+using Backend.Persistence.Judge;
 using Microsoft.EntityFrameworkCore;
 using Sqids;
 

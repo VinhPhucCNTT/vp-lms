@@ -1,8 +1,11 @@
+using System.Data;
 using Backend.Api.Core.Authorization;
 using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
 using Backend.Api.Services.Common;
 using Backend.Persistence.Data;
+using Backend.Persistence.Entities.Judge;
+using Backend.Persistence.Judge;
 using Microsoft.EntityFrameworkCore;
 using Sqids;
 
@@ -21,6 +24,7 @@ public sealed class ProblemSubmissionService(
 {
     internal const string UnavailableCode = "judge.execution_unavailable";
     internal const string NotFoundCode = "judge.not_found";
+    internal const string ActiveSubmissionCode = "judge.active_submission";
 
     public async Task<ProblemSubmissionResponse?> GetAsync(long? activityId, long submissionId, CancellationToken ct)
     {
@@ -30,19 +34,95 @@ public sealed class ProblemSubmissionService(
         if (activityId.HasValue)
             problems = problems.Where(problem => problem.ActivityId == activityId.Value);
 
-        var submission = await (from row in db.ProblemSubmissions.AsNoTracking()
-            join problem in problems on row.ProblemId equals problem.Id
-            where row.Id == submissionId && row.UserId == studentId
-            select new { row.Id, row.ProblemId, row.ProfileId, row.SubmittedCode, row.Status, problem.ActivityId })
-            .SingleOrDefaultAsync(ct);
+        var owned = from candidate in db.ProblemSubmissions.AsNoTracking()
+                    join problem in problems on candidate.ProblemId equals problem.Id
+                    where candidate.Id == submissionId && candidate.UserId == studentId
+                    select new { Row = candidate, problem.ActivityId };
+
+        if (await owned.AnyAsync(item => item.Row.Status == SubmissionStatus.Queued || item.Row.Status == SubmissionStatus.Running, ct))
+            await new ProblemSubmissionLifecycle(dbFactory).RecoverExpiredAsync(studentId, submissionId, ct);
+
+        // The verdict and case outcomes must come from the same committed snapshot.
+        await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        var submission = await owned.SingleOrDefaultAsync(ct);
         if (submission is null)
             return null;
 
+        var row = submission.Row;
         var profile = await db.CompilerProfiles.AsNoTracking()
-            .Where(profile => profile.Id == submission.ProfileId && profile.ProblemId == submission.ProblemId)
+            .Where(profile => profile.Id == row.ProfileId && profile.ProblemId == row.ProblemId)
             .Select(profile => new { profile.Id, profile.Name, profile.Compiler.Language })
             .SingleOrDefaultAsync(ct);
 
+        var cases = row.DispatchToken.HasValue
+            ? await ReadCapturedCasesAsync(db, row, ct)
+            : await ReadLegacyCasesAsync(db, row, ct);
+        await snapshot.CommitAsync(ct);
+
+        return new ProblemSubmissionResponse(sqids.Encode(row.Id), sqids.Encode(submission.ActivityId), row.SubmittedCode,
+            profile is null ? null : new CompilerProfileResponse(sqids.Encode(profile.Id), profile.Name, profile.Language.ToString()),
+            StudentJudgeResult.Status(row.Status), StudentJudgeResult.Diagnostic(row.Status),
+            cases.Where(test => test.Visible).Select(test =>
+                StudentJudgeResult.VisibleCase(sqids, test.Id, test.Passed, test.Stdout, test.Diagnostic)).ToArray(),
+            cases.Where(test => !test.Visible).Select(test =>
+                new HiddenProblemTestResultResponse(StudentJudgeResult.Outcome(test.Passed))).ToArray());
+    }
+
+    public async Task<Error> ValidateSubmitAsync(long activityId, long profileId, string? source, CancellationToken ct)
+    {
+        var (_, error) = await ValidateAdmissionAsync(activityId, profileId, source, ct);
+        return error ?? new Error(UnavailableCode, "Code judging is temporarily unavailable. No submission was created.");
+    }
+
+    // The HTTP endpoint keeps using ValidateSubmitAsync until the new dispatch path is verified.
+    internal async Task<Result<JudgeAdmission>> AdmitAsync(long activityId, long profileId, string? source, CancellationToken ct)
+    {
+        var (problemId, error) = await ValidateAdmissionAsync(activityId, profileId, source, ct);
+        if (error is not null)
+            return Result.Failure<JudgeAdmission>(error);
+
+        var admission = await new ProblemSubmissionLifecycle(dbFactory).AdmitAsync(currentUser.UserId, problemId, profileId, source!, ct);
+        return admission is null
+            ? Result.Failure<JudgeAdmission>(ActiveSubmissionCode, "You already have a submission being judged.")
+            : Result.Success(admission);
+    }
+
+    private async Task<(long ProblemId, Error? Error)> ValidateAdmissionAsync(
+        long activityId, long profileId, string? source, CancellationToken ct)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var problemId = await StudentCodingProblemAccess.Query(db, currentUser.UserId)
+            .Where(problem => problem.ActivityId == activityId)
+            .Select(problem => (long?)problem.Id)
+            .SingleOrDefaultAsync(ct);
+        if (problemId is null)
+            return (0, new Error(NotFoundCode, "Coding problem not found."));
+
+        if (StudentSourceCode.Validate(source) is { } sourceError)
+            return (0, sourceError);
+
+        var validProfile = await db.CompilerProfiles.AsNoTracking()
+            .Where(TrustedCompilerProfiles.Eligible)
+            .AnyAsync(profile => profile.Id == profileId && profile.ProblemId == problemId.Value, ct);
+        return validProfile
+            ? (problemId.Value, null)
+            : (0, new Error("judge.invalid_profile", "Select an available compiler profile for this problem."));
+    }
+
+    private static Task<CaseRead[]> ReadCapturedCasesAsync(AppDbContext db, ProblemSubmission submission, CancellationToken ct) =>
+        (from result in db.ProblemTestResults.AsNoTracking()
+         where result.SubmissionId == submission.Id && result.CapturedOrder != null
+         join current in db.ProblemTestCases.Where(test => test.ProblemId == submission.ProblemId && test.IsVisible)
+            on result.TestCaseId equals current.Id into liveVisible
+         from current in liveVisible.DefaultIfEmpty()
+         let visible = result.CapturedVisible == true && current != null
+         orderby result.CapturedOrder
+         select new CaseRead(result.TestCaseId, visible, result.IsAccepted,
+             visible && result.HasStudentDiagnostics ? result.RuntimeOutput : null,
+             visible && result.HasStudentDiagnostics ? result.RuntimeError : null)).ToArrayAsync(ct);
+
+    private static async Task<CaseRead[]> ReadLegacyCasesAsync(AppDbContext db, ProblemSubmission submission, CancellationToken ct)
+    {
         var cases = await db.ProblemTestCases.AsNoTracking()
             .Where(test => test.ProblemId == submission.ProblemId)
             .OrderBy(test => test.OrderIndex)
@@ -51,7 +131,7 @@ public sealed class ProblemSubmissionService(
                 test.Id,
                 test.IsVisible,
                 Result = db.ProblemTestResults
-                    .Where(result => result.SubmissionId == submission.Id && result.TestCaseId == test.Id)
+                    .Where(result => result.SubmissionId == submission.Id && result.TestCaseId == test.Id && result.CapturedOrder == null)
                     .OrderByDescending(result => result.Id)
                     .Select(result => new
                     {
@@ -60,37 +140,10 @@ public sealed class ProblemSubmissionService(
                         Diagnostic = test.IsVisible && result.HasStudentDiagnostics ? result.RuntimeError : null
                     })
                     .FirstOrDefault()
-            })
-            .ToArrayAsync(ct);
-
-        return new ProblemSubmissionResponse(sqids.Encode(submission.Id), sqids.Encode(submission.ActivityId), submission.SubmittedCode,
-            profile is null ? null : new CompilerProfileResponse(sqids.Encode(profile.Id), profile.Name, profile.Language.ToString()),
-            StudentJudgeResult.Status(submission.Status), StudentJudgeResult.Diagnostic(submission.Status),
-            cases.Where(test => test.IsVisible).Select(test =>
-                StudentJudgeResult.VisibleCase(sqids, test.Id, test.Result?.IsAccepted, test.Result?.Stdout, test.Result?.Diagnostic)).ToArray(),
-            cases.Where(test => !test.IsVisible).Select(test =>
-                new HiddenProblemTestResultResponse(StudentJudgeResult.Outcome(test.Result?.IsAccepted))).ToArray());
+            }).ToArrayAsync(ct);
+        return cases.Select(test => new CaseRead(test.Id, test.IsVisible, test.Result?.IsAccepted,
+            test.Result?.Stdout, test.Result?.Diagnostic)).ToArray();
     }
 
-    public async Task<Error> ValidateSubmitAsync(long activityId, long profileId, string? source, CancellationToken ct)
-    {
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var problemId = await StudentCodingProblemAccess.Query(db, currentUser.UserId)
-            .Where(problem => problem.ActivityId == activityId)
-            .Select(problem => (long?)problem.Id)
-            .SingleOrDefaultAsync(ct);
-        if (problemId is null)
-            return new Error(NotFoundCode, "Coding problem not found.");
-
-        if (StudentSourceCode.Validate(source) is { } sourceError)
-            return sourceError;
-
-        var validProfile = await db.CompilerProfiles.AsNoTracking()
-            .Where(TrustedCompilerProfiles.Eligible)
-            .AnyAsync(profile => profile.Id == profileId && profile.ProblemId == problemId.Value, ct);
-        if (!validProfile)
-            return new Error("judge.invalid_profile", "Select an available compiler profile for this problem.");
-
-        return new Error(UnavailableCode, "Code judging is temporarily unavailable. No submission was created.");
-    }
+    private sealed record CaseRead(long Id, bool Visible, bool? Passed, string? Stdout, string? Diagnostic);
 }

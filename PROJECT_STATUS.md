@@ -20,7 +20,7 @@ Milestone 7D (True/False Participation) is implemented and manually accepted.
 
 Milestone 7 (Student Assessment Participation) is complete within the agreed MVP scope, including request-driven expiry. Instructor assessment functionality remains deferred.
 
-Milestone 8A.1 (Secure Coding Problem Foundation) is implemented and awaiting review. Enrolled students can read published problem details and retrieve their own existing submissions. Submission validation is in place, and valid requests return HTTP 503 without creating a submission or contacting RabbitMQ. Actual judging begins in 8A.2.
+Milestone 8A.1 (Secure Coding Problem Foundation) is implemented and accepted. Enrolled students can read published problem details and retrieve their own existing submissions. Submission validation is in place, and valid requests return HTTP 503 without creating a submission or contacting RabbitMQ. The functional Python judge is the next checkpoint.
 
 ## Completed and verified
 
@@ -174,7 +174,22 @@ The command exits without serving requests or running the development seeder. Th
 ## Milestone 8A.1 verification
 
 - Automated verification passed 143 database-free tests, 157 PostgreSQL integration tests, and the backend solution Release build. Disposable PostgreSQL checks passed for fresh, upgrade from 7D, and repeat seeding. The upgrade preserved existing assessment attempts, assignment drafts, coding submissions, custom records, and soft-deleted fixtures.
-- Apply `20261201191305_CodingProblemFoundation` before starting the new API. Development seeding provisions the known visible example, hidden case, and trusted Python profile for **Introduction to VP-LMS → Welcome to the Course → Add Two Numbers**. The source contract accepts up to 65,536 UTF-8 bytes. Browser and judge execution acceptance remain deferred.
+- The development migration `20261201191305_CodingProblemFoundation` applied successfully. Manual API acceptance confirmed that an enrolled student retrieved **Introduction to VP-LMS → Welcome to the Course → Add Two Numbers** with the expected statement, constraints, execution limits, one visible example, and one Python profile. A valid submit returned HTTP 503 with `judge.execution_unavailable` and confirmed that no submission was created. Missing antiforgery returned HTTP 400 with `antiforgery.invalid`. An unenrolled student received HTTP 404.
+- The source contract accepts up to 65,536 UTF-8 bytes. Frontend files were untouched. The last verified frontend baseline is the successful 7D Vite production build and 97 existing TypeScript diagnostics.
+
+## Milestone 8A.2 Step 1
+
+- The durable lifecycle is implemented and internally accepted. The public submission endpoint still returns HTTP 503 with `judge.execution_unavailable` after validation and creates no submissions. The worker host does not register the legacy consumer.
+- Stop older API and worker instances before applying `20261202083222_JudgeSubmissionLifecycle`. It reconciles live legacy Queued and Running rows to SystemError and preserves existing source and results. A partial unique index permits one live active submission per student across problems. The migration blocks downgrade after any dispatch identity or captured result has been recorded.
+- PostgreSQL guards claim, recovery, and finalization with status, dispatch identity where applicable, and database-clock deadlines. New claims capture case membership, order, and disclosure eligibility. Safe execution and controlled Docker verification belong to Step 2. Live dispatch and end-to-end verification belong to Step 3.
+- Automated verification passed 145 database-free and 174 PostgreSQL integration tests and the backend solution Release build. EF reported no pending model changes. Disposable fresh, upgrade from 8A.1, and repeat seed checks passed, including preservation of legacy duplicate results and terminal submissions. The development database was outside the migration verification.
+- The development migration `20261202083222_JudgeSubmissionLifecycle` was subsequently applied successfully. The overall 8A.2 checkpoint remains under implementation.
+
+## Milestone 8A.2 Step 2
+
+- The Python runner uses the guarded claim and finalization path, a pinned image, fresh restricted containers, bounded I/O, and scoped cleanup. Public submission dispatch remains disabled and the worker host still does not register a consumer.
+- The pinned image built on Docker Desktop. An unstarted container reported the configured isolation and resource settings and was removed. The daemon lacks advertised AppArmor support, so enforcing runtime isolation and controlled program execution still need verification on the isolated Linux judge host.
+- Automated verification passed 162 database-free tests and 175 guarded PostgreSQL integration tests. The opt-in real Docker execution test was skipped. The backend solution Release build passed, EF reported no pending model changes, and frontend files were untouched.
 
 ## Current known issues
 
@@ -184,6 +199,8 @@ The command exits without serving requests or running the development seeder. Th
 - The backend test-project build reported vulnerability warnings for AutoMapper 16.1.1 (`NU1903`, `GHSA-6vhm-j9h7-f9gh` and `GHSA-gpwp-5797-mjff`). Dependency remediation is outstanding.
 - A process crash or ambiguous database commit may leave an orphaned physical assignment file. Unlinked assignment assets remain private.
 - The student sidebar lacks an Assignments link.
+- Public coding execution remains disabled and the API has no publisher. Keep older worker binaries stopped, particularly if old queue messages may exist. The seeded Python profile has no verified execution on the current host.
+- Legacy coding submissions project results against current live test cases. Compiler and problem management operations are intentionally unmapped.
 - The assessment countdown sometimes has poor text and icon contrast in its yellow warning state in dark mode. Browser-extension interference, including Dark Reader, is possible. The cause is unconfirmed and visual cleanup is deferred.
 - Assessment expiry is request-driven. An abandoned attempt may remain unfinalized until an authorized attempt request processes it. Attempt deadlines and point weights are fixed, while prompts, options, and grading keys still reference the current assessment question.
 - Unsaved assessment drafts live in the open page. In-app links and browser unload can warn about unresolved edits. Same-document history navigation and abrupt termination can bypass those warnings.
@@ -195,7 +212,7 @@ The command exits without serving requests or running the development seeder. Th
 - Lesson attachments and progress tracking are unimplemented in the student course workspace. The instructor lesson authoring workflow remains unverified.
 - Instructor attachment access, submission review, and grading. Student UI for draft attachment removal, draft cancellation, and finalized-submission withdrawal.
 - Assessment and question-group authoring, question-bank management, instructor review, detailed student attempt history and answer review, and background assessment expiry. Optional drag-and-drop, matching, ordering and coding question types remain unsupported.
-- Coding problem listings/history and the RabbitMQ/Docker judge worker.
+- Actual coding judging, frontend participation, course-level problem listings, submission history, and additional languages.
 - Instructor assignment authoring, admin reporting, activity feed, announcements, and gradebook.
 
 ## Important development context

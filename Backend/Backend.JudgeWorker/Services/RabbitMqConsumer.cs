@@ -95,11 +95,7 @@ public sealed class RabbitMqConsumer(
         IMessage message,
         CancellationToken stoppingToken)
     {
-        var body = message.Body() ?? [];
         JudgeSubmissionMessage submission;
-
-        if (logger.IsEnabled(LogLevel.Information))
-            logger.LogInformation("Message received: {Msg}", message.BodyAsString());
 
         try
         {
@@ -132,9 +128,7 @@ public sealed class RabbitMqConsumer(
                 scope.ServiceProvider
                     .GetRequiredService<ISubmissionProcessor>();
 
-            await processor.ProcessAsync(
-                submission.SubmissionId,
-                stoppingToken);
+            await processor.ProcessAsync(submission, stoppingToken);
 
             // Equivalent to BasicAck.
             context.Accept();

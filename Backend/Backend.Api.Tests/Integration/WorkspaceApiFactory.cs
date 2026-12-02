@@ -17,7 +17,7 @@ public sealed class WorkspaceApiFactory : IAsyncLifetime
 {
     private WebApplicationFactory<Program>? host;
     private DirectoryInfo? storage;
-    private IDbContextFactory<AppDbContext> DbFactory =>
+    internal IDbContextFactory<AppDbContext> DbFactory =>
         host!.Services.GetRequiredService<IDbContextFactory<AppDbContext>>();
     internal string StorageRoot => storage!.FullName;
 
@@ -58,7 +58,8 @@ public sealed class WorkspaceApiFactory : IAsyncLifetime
 
     internal Task<AppDbContext> OpenDbAsync() => DbFactory.CreateDbContextAsync();
 
-    internal string Encode(long id) => host!.Services.GetRequiredService<SqidsEncoder<long>>().Encode(id);
+    internal SqidsEncoder<long> Sqids => host!.Services.GetRequiredService<SqidsEncoder<long>>();
+    internal string Encode(long id) => Sqids.Encode(id);
 
     internal HttpClient CreateClient() => host!.CreateClient(new WebApplicationFactoryClientOptions
     {

@@ -1,328 +1,101 @@
-using Backend.Judge.Contracts;
+using System.Diagnostics;
+using System.Text;
 using Backend.JudgeWorker.Configuration;
 using Backend.JudgeWorker.Types;
-using Backend.Persistence.Data;
-using Backend.Persistence.Entities.Content;
 using Backend.Persistence.Entities.Judge;
-using Microsoft.EntityFrameworkCore;
+using Backend.Persistence.Judge;
 using Microsoft.Extensions.Options;
 
 namespace Backend.JudgeWorker.Services;
 
-public interface IJudgeService
+internal interface IJudgeService
 {
-    public Task<JudgeResult> JudgeAsync(
-        AppDbContext db,
-        ProblemSubmission submission,
-        CancellationToken cancellationToken);
+    Task<JudgeResult> JudgeAsync(JudgeClaim claim, long claimStartedTimestamp, CancellationToken ct);
 }
 
-public sealed class JudgeService(
-    IDockerRunner dockerRunner,
-    IOptions<JudgeOptions> options,
-    ILogger<JudgeService> logger)
-    : IJudgeService
+internal sealed class JudgeService(IDockerRunner runner, IOptions<JudgeOptions> settings,
+    IOptions<JudgeLifecycleLimits> lifecycle, ILogger<JudgeService> logger) : IJudgeService
 {
-    private readonly ILogger<JudgeService> logger = logger;
+    private readonly JudgeOptions options = settings.Value;
 
-    public async Task<JudgeResult> JudgeAsync(
-        AppDbContext db,
-        ProblemSubmission submission,
-        CancellationToken ct = default)
+    public async Task<JudgeResult> JudgeAsync(JudgeClaim claim, long claimStartedTimestamp, CancellationToken ct)
     {
-        CompilerProfile profile = await db.CompilerProfiles.FirstAsync(p => p.Id == submission.ProfileId, ct);
-        Compiler compiler = await db.Compilers.FirstAsync(c => c.Id == profile.CompilerId, ct);
-        CodingProblem problem = await db.CodingProblems.FirstAsync(p => p.Id == submission.ProblemId, ct);
+        List<JudgeCaseOutcome> completed = [];
+        if (!options.ValidLimits || !ValidClaim(claim))
+            return new JudgeResult(SubmissionStatus.SystemError, completed);
 
-        var workspaceFullPath = Path.GetFullPath(options.Value.WorkspaceRelativeDir);
-        var workspace =
-            Path.Combine(
-                workspaceFullPath,
-                "lms-judge",
-                submission.Id.ToString()).Replace('\\', '/');
-        Directory.CreateDirectory(workspace);
+        // Starting the monotonic clock before ClaimAsync also charges time spent in PostgreSQL.
+        var remainingLease = TimeSpan.FromSeconds(claim.RunningSeconds) - Stopwatch.GetElapsedTime(claimStartedTimestamp);
+        var budget = remainingLease - JudgeOptions.CleanupBudget - JudgeOptions.FinalizationReserve;
+        budget = budget < TimeSpan.FromMilliseconds(options.JobMilliseconds) ? budget : TimeSpan.FromMilliseconds(options.JobMilliseconds);
+        if (budget <= TimeSpan.Zero)
+            return new JudgeResult(SubmissionStatus.SystemError, completed);
 
-        string languageName = compiler.Language.ToString();
-        string imageName = GetImageName(languageName);
-        await PrepareWorkspaceAsync(
-            submission,
-            profile,
-            compiler.SourceFileName,
-            workspace,
-            ct);
-
+        var result = SubmissionStatus.Accepted;
+        using var job = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        job.CancelAfter(budget);
+        var programLimit = TimeSpan.FromMilliseconds(Math.Min(claim.TimeLimitMs, options.MaxProgramMilliseconds));
+        var memoryMb = Math.Min(claim.MemoryLimitMb, options.MemoryCeilingMb);
         try
         {
-            if (!string.IsNullOrEmpty(profile.CompileCmd))
+            job.Token.ThrowIfCancellationRequested();
+            await using var workspace = await runner.OpenAsync(claim.SourceCode, job.Token);
+            foreach (var test in claim.Cases)
             {
-                if (logger.IsEnabled(LogLevel.Information))
-                {
-                    logger.LogInformation(
-                        "Compiling submission {SubmissionId} using {Language}",
-                        submission.Id,
-                        compiler.Name);
-                }
+                job.Token.ThrowIfCancellationRequested();
+                var execution = await workspace.RunAsync(test.Input, memoryMb, programLimit, job.Token);
+                if (execution.Status == PythonCaseStatus.InfrastructureError)
+                    return new JudgeResult(SubmissionStatus.SystemError, completed);
 
-                DockerExecutionResult compileResult =
-                    await dockerRunner.CompileAsync(
-                        profile,
-                        imageName,
-                        workspace,
-                        problem.MemoryLimitMb,
-                        ct);
+                var status = Classify(test, execution);
+                if (result == SubmissionStatus.Accepted && status != SubmissionStatus.Accepted)
+                    result = status;
 
-                if (compileResult.ExitCode != 0)
-                {
-                    return new JudgeResult(
-                        SubmissionStatus.CompilationError,
-                        ExecutionTimeMs: compileResult.ExecutionTimeMs,
-                        Results: null,
-                        CompileError:
-                            compileResult.StandardError);
-                }
+                var passed = status == SubmissionStatus.Accepted;
+                var disclose = test.IsVisible && !passed;
+                completed.Add(new JudgeCaseOutcome(test.Id, passed, disclose,
+                    disclose ? JudgeStudentDiagnostics.Sanitize(execution.Stdout) : null,
+                    disclose ? RuntimeDiagnostic(execution) : null));
+                if (execution.CleanupUnconfirmed)
+                    return new JudgeResult(SubmissionStatus.SystemError, completed);
             }
         }
-        catch (Exception ex)
+        catch (Exception error)
         {
-            logger.LogError(ex, "Compiliation failed for submission {SubmissionId}.", submission.Id);
-
-            return new JudgeResult(
-                SubmissionStatus.SystemError,
-                0);
-
+            var reason = error is JudgeInfrastructureException ? error.Message : error.GetType().Name;
+            logger.LogWarning("Python judge stopped submission {SubmissionId}. Reason {Reason}", claim.SubmissionId, reason);
+            return new JudgeResult(SubmissionStatus.SystemError, completed);
         }
 
-        double totalExecutionTime = 0;
-        List<TestCaseResult> testResults = [];
-
-        try
-        {
-            var testCases = await db.ProblemTestCases
-                .Where(t => t.ProblemId == problem.Id)
-                .OrderBy(x => x.OrderIndex)
-                .ToListAsync(ct);
-
-            if (testCases.Count == 0)
-            {
-                logger.LogWarning("No test case found.");
-                throw new Exception("No test case found.");
-            }
-
-            int timeLimitMs = problem.TimeLimitMs;
-            int memoryLimitMb = problem.MemoryLimitMb;
-            foreach (var testCase in testCases)
-            {
-                ct.ThrowIfCancellationRequested();
-
-                if (logger.IsEnabled(LogLevel.Information))
-                {
-                    logger.LogInformation(
-                        "Running submission {SubmissionId}, language {Language}, test #{Test}",
-                        submission.Id,
-                        compiler.Language.ToString(),
-                        testCase.OrderIndex);
-                }
-
-                var result =
-                    await dockerRunner.ExecuteAsync(
-                        profile,
-                        imageName,
-                        workspace,
-                        testCase.Input,
-                        timeLimitMs,
-                        memoryLimitMb,
-                        ct);
-                totalExecutionTime +=
-                    result.ExecutionTimeMs;
-
-                if (result.TimedOut)
-                {
-                    // TODO: Implement memory
-                    testResults.Add(new TestCaseResult(
-                        testCase.OrderIndex,
-                        false,
-                        result.ExecutionTimeMs, 0));
-
-                    return new JudgeResult(
-                        SubmissionStatus.TimeLimitExceeded,
-                        result.ExecutionTimeMs,
-                        ErrorTestIdx: testCase.OrderIndex,
-                        Results: testResults);
-                }
-
-                if (result.ExitCode != 0)
-                {
-                    testResults.Add(new TestCaseResult(
-                        testCase.OrderIndex,
-                        false,
-                        result.ExecutionTimeMs, 0));
-
-                    return new JudgeResult(
-                        SubmissionStatus.RuntimeError,
-                        result.ExecutionTimeMs,
-                        ErrorTestIdx: testCase.OrderIndex,
-                        Results: testResults,
-                        RuntimeError:
-                            result.StandardError);
-                }
-
-                if (!OutputsEqual(
-                        result.StandardOutput,
-                        testCase.ExpectedOutput))
-                {
-                    testResults.Add(new TestCaseResult(
-                        testCase.OrderIndex,
-                        false,
-                        result.ExecutionTimeMs, 0));
-
-                    return new JudgeResult(
-                        SubmissionStatus.WrongAnswer,
-                        result.ExecutionTimeMs,
-                        ErrorTestIdx: testCase.OrderIndex,
-                        Results: testResults,
-                        RuntimeOutput:
-                            result.StandardOutput);
-                }
-
-                testResults.Add(new TestCaseResult(
-                    testCase.OrderIndex,
-                    true,
-                    result.ExecutionTimeMs, 0));
-            }
-
-            return new JudgeResult(
-                SubmissionStatus.Accepted,
-                totalExecutionTime,
-                Results: testResults);
-        }
-        catch (OperationCanceledException)
-            when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(
-                ex,
-                "Judge failed for submission {SubmissionId}",
-                submission.Id);
-
-            return new JudgeResult(
-                SubmissionStatus.SystemError,
-                0,
-                Results: null,
-                RuntimeError: ex.Message);
-        }
-        finally
-        {
-            try
-            {
-                if (Directory.Exists(workspace))
-                {
-                    Directory.Delete(
-                        workspace,
-                        recursive: true);
-                }
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(
-                    ex,
-                    "Could not delete workspace {Workspace}",
-                    workspace);
-            }
-        }
+        return new JudgeResult(result, completed);
     }
 
-    // NOTE: Currently the system assumes that each language has a single compiler
-    // private async Task<LanguageProfileStruct?> GetLanguageConfigurationAsync(
-    //     ProblemSubmission submission,
-    //     CancellationToken ct = default)
-    // {
-    //     var compiler = submission.Compiler;
-    //     System.Diagnostics.Debug.Assert(compiler is not null);
-    //
-    //     LanguageProfileStruct? profile = submission.Problem.LanguageProfile.FirstOrDefault(p => p.CompilerId == compiler.Id);
-    //     if (profile is null)
-    //     {
-    //         logger.LogError($"Langauge profile for {compiler.Language} is not defined for problem #{submission.ProblemId}.");
-    //         return null;
-    //     }
-    //
-    //     return profile;
-    // }
+    internal static bool OutputsEqual(string actual, string expected) =>
+        string.Equals(actual.Replace("\r\n", "\n").Trim(), expected.Replace("\r\n", "\n").Trim(), StringComparison.Ordinal);
 
-    private static async Task PrepareWorkspaceAsync(
-        ProblemSubmission submission,
-        CompilerProfile profile,
-        string sourceFileName,
-        string workspace,
-        CancellationToken ct = default)
+    private bool ValidClaim(JudgeClaim claim) =>
+        claim.SubmissionId > 0 && claim.TimeLimitMs > 0 && claim.MemoryLimitMb > 0 && claim.RunningSeconds is >= 1 and <= 3600 &&
+        JudgeSource.Validate(claim.SourceCode) == JudgeSourceValidation.Valid &&
+        claim.Cases.Count >= 1 && claim.Cases.Count <= Math.Min(64, lifecycle.Value.MaxTestCases) &&
+        claim.Cases.Select(test => test.Id).Distinct().Count() == claim.Cases.Count &&
+        claim.Cases.All(test => test.Id > 0 &&
+            Encoding.UTF8.GetByteCount(test.Input) <= Math.Min(64 * 1024, lifecycle.Value.MaxCaseBytes) &&
+            Encoding.UTF8.GetByteCount(test.ExpectedOutput) <= Math.Min(64 * 1024, lifecycle.Value.MaxCaseBytes));
+
+    private static SubmissionStatus Classify(JudgeClaimCase test, PythonCaseResult result) => result.Status switch
     {
-        var sourcePath =
-            Path.Combine(
-                workspace,
-                sourceFileName);
+        PythonCaseStatus.TimedOut => SubmissionStatus.TimeLimitExceeded,
+        PythonCaseStatus.OutputLimit => SubmissionStatus.RuntimeError,
+        PythonCaseStatus.Exited when result.ExitCode != 0 => SubmissionStatus.RuntimeError,
+        PythonCaseStatus.Exited when OutputsEqual(result.Stdout ?? "", test.ExpectedOutput) => SubmissionStatus.Accepted,
+        _ => SubmissionStatus.WrongAnswer
+    };
 
-        // var normalizedCode = submission.SubmittedCode
-        //     .Replace("\r\n", "\n")
-        //     .Replace("\r", "\n")
-        //     .Replace("\n", Environment.NewLine);
-
-        await File.WriteAllTextAsync(
-            sourcePath,
-            submission.SubmittedCode,
-            ct);
-
-        if (profile.Compiler.Language ==
-            ProgrammingLanguage.CSharp)
-        {
-            var projectPath =
-                Path.Combine(
-                    workspace,
-                    "Judge.csproj");
-
-            const string project =
-                """
-                <Project Sdk="Microsoft.NET.Sdk">
-
-                  <PropertyGroup>
-                    <OutputType>Exe</OutputType>
-                    <TargetFramework>net10.0</TargetFramework>
-                    <ImplicitUsings>enable</ImplicitUsings>
-                    <Nullable>enable</Nullable>
-                  </PropertyGroup>
-
-                </Project>
-                """;
-
-            await File.WriteAllTextAsync(
-                projectPath,
-                project,
-                ct);
-        }
-    }
-
-    private static bool OutputsEqual(
-        string actual,
-        string expected)
+    private static string? RuntimeDiagnostic(PythonCaseResult result) => result.Status switch
     {
-        static string Normalize(
-            string value)
-        {
-            return value
-                .Replace("\r\n", "\n")
-                .Trim();
-        }
-
-        return string.Equals(
-            Normalize(actual),
-            Normalize(expected),
-            StringComparison.Ordinal);
-    }
-
-    private static string GetImageName(string languageName)
-    {
-        return String.Concat("judge-", languageName.ToLowerInvariant());
-    }
+        PythonCaseStatus.TimedOut => "The Python program exceeded its time limit.",
+        PythonCaseStatus.OutputLimit => "The Python program exceeded its output limit.",
+        PythonCaseStatus.Exited when result.ExitCode != 0 => $"The Python program exited with status {result.ExitCode}.",
+        _ => null
+    };
 }

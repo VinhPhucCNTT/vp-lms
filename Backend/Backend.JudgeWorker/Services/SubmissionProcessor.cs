@@ -1,145 +1,36 @@
-using Backend.JudgeWorker.Types;
+using System.Diagnostics;
+using Backend.Judge.Contracts;
+using Backend.JudgeWorker.Configuration;
 using Backend.Persistence.Data;
-using Backend.Persistence.Entities.Judge;
+using Backend.Persistence.Judge;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Backend.JudgeWorker.Services;
 
 public interface ISubmissionProcessor
 {
-    Task ProcessAsync(
-        long submissionId,
-        CancellationToken cancellationToken);
+    Task<bool> ProcessAsync(JudgeSubmissionMessage delivery, CancellationToken ct);
 }
 
-public sealed class SubmissionProcessor(
-    IDbContextFactory<AppDbContext> dbFactory,
-    IJudgeService judgeService,
-    ILogger<SubmissionProcessor> logger)
-    : ISubmissionProcessor
+internal sealed class SubmissionProcessor(
+    IDbContextFactory<AppDbContext> dbFactory, IJudgeService judge, IOptions<JudgeLifecycleLimits> limits) : ISubmissionProcessor
 {
-    private readonly IDbContextFactory<AppDbContext> _dbFactory = dbFactory;
-
-    public async Task ProcessAsync(
-        long submissionId,
-        CancellationToken ct = default)
+    public async Task<bool> ProcessAsync(JudgeSubmissionMessage delivery, CancellationToken ct)
     {
-        if (logger.IsEnabled(LogLevel.Information))
-        {
-            logger.LogInformation(
-                "Processing submission {SubmissionId}",
-                submissionId);
-        }
+        if (!delivery.HasValidIdentity)
+            return false;
 
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var lifecycle = new ProblemSubmissionLifecycle(dbFactory, limits.Value);
+        var started = Stopwatch.GetTimestamp();
+        var claim = await lifecycle.ClaimAsync(delivery.SubmissionId, delivery.DispatchToken, ct);
+        if (claim is null)
+            return false;
 
-        var submission = await db.ProblemSubmissions
-            .SingleAsync(s => s.Id == submissionId, ct);
-        if (submission is null)
-        {
-            logger.LogWarning(
-                "Submission {SubmissionId} no longer exists",
-                submissionId);
-
-            return;
-        }
-
-        submission.Status = SubmissionStatus.Running;
-        await db.SaveChangesAsync(ct);
-
-        try
-        {
-            JudgeResult result =
-                await judgeService.JudgeAsync(
-                    db,
-                    submission,
-                    ct);
-
-            await SaveTestCasesAsync(db, submission, result, ct);
-
-            submission.Status = result.Status;
-            submission.CompileError = result.CompileError;
-            await db.SaveChangesAsync(ct);
-
-            if (logger.IsEnabled(LogLevel.Information))
-            {
-                logger.LogInformation(
-                    "Submission {SubmissionId} completed with {Verdict}",
-                    submissionId,
-                    result.Status);
-            }
-        }
-        catch (OperationCanceledException)
-            when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(
-                ex,
-                "Failed to process submission {SubmissionId}",
-                submissionId);
-
-            submission.Status = SubmissionStatus.RuntimeError;
-            await db.SaveChangesAsync(ct);
-
-            throw;
-        }
-    }
-
-    private async Task
-        SaveTestCasesAsync(
-            AppDbContext db,
-            ProblemSubmission submission,
-            JudgeResult judgeResult,
-            CancellationToken ct = default)
-    {
-        if (judgeResult.Results is null)
-        {
-            logger.LogInformation("SaveTestCases(): No test cases in result.");
-            return;
-        }
-
-        var testCases = submission.Problem.TestCases.OrderBy(t => t.OrderIndex);
-        if (testCases is null)
-        {
-            logger.LogWarning("SaveTestCases(): No test cases defined for submission id {SubmissionId}.", submission.Id);
-            return;
-        }
-
-        int count = 0;
-        foreach (var testCase in testCases)
-        {
-            var testCaseResult = judgeResult.Results.SingleOrDefault(t => t.Idx == testCase.OrderIndex);
-            if (testCaseResult is null)
-            {
-                if (logger.IsEnabled(LogLevel.Information))
-                    logger.LogInformation("SaveTestCases(): Processed {N} test cases.", count);
-                if (count != testCase.OrderIndex) // NOTE: Exceptional case.
-                    logger.LogWarning("SaveTestCases(): Current test case index does not match counter.");
-                continue;
-            }
-
-            var testResult = new ProblemTestResult
-            {
-                SubmissionId = submission.Id,
-                TestCaseId = testCase.Id,
-
-                IsAccepted = testCaseResult.IsAccepted,
-                ExecutionTimeMs = testCaseResult.ExecutionTimeMs,
-                MemoryUsedKb = testCaseResult.MemoryUsedKb,
-            };
-            if (!testCaseResult.IsAccepted)
-            {
-                testResult.RuntimeOutput = judgeResult.RuntimeOutput;
-                testResult.RuntimeError = judgeResult.RuntimeError;
-            }
-
-            db.ProblemTestResults.Add(testResult);
-            count++;
-        }
-
-        await db.SaveChangesAsync(ct);
+        var result = await judge.JudgeAsync(claim, started, ct);
+        // Ctrl+C cancels execution. Cleanup and a bounded final write still need their own time.
+        using var finalization = new CancellationTokenSource(JudgeOptions.FinalizationReserve);
+        return await lifecycle.FinalizeAsync(delivery.SubmissionId, delivery.DispatchToken,
+            result.Status, result.Outcomes, finalization.Token);
     }
 }

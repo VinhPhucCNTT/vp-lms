@@ -8,6 +8,7 @@ using Backend.Persistence.Entities.Judge;
 using Backend.Persistence.Entities.Assessments;
 using Backend.Persistence.Entities.Learning;
 using System.Linq.Expressions;
+using Backend.Persistence.Judge;
 
 namespace Backend.Persistence.Data;
 
@@ -58,6 +59,10 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 
         // Apply all configurations from this assembly
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
+        modelBuilder.HasDbFunction(typeof(JudgeDatabaseClock).GetMethod(nameof(JudgeDatabaseClock.UtcNow))!)
+            .HasName("clock_timestamp").IsBuiltIn();
+        modelBuilder.HasDbFunction(typeof(JudgeDatabaseClock).GetMethod(nameof(JudgeDatabaseClock.Utf8Bytes))!)
+            .HasName("octet_length").IsBuiltIn();
 
         ConfigureSoftDelete(modelBuilder);
     }

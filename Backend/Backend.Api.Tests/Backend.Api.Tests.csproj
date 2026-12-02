@@ -21,6 +21,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Backend.Api\Backend.Api.csproj" />
+    <ProjectReference Include="..\Backend.Judge.Contracts\Backend.Judge.Contracts.csproj" />
+    <ProjectReference Include="..\Backend.JudgeWorker\Backend.JudgeWorker.csproj" />
   </ItemGroup>
 
 </Project>

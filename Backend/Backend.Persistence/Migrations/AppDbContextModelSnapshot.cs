@@ -1669,6 +1669,10 @@ namespace Backend.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("deleted_at");
 
+                    b.Property<Guid?>("DispatchToken")
+                        .HasColumnType("uuid")
+                        .HasColumnName("dispatch_token");
+
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("boolean")
                         .HasColumnName("is_deleted");
@@ -1704,8 +1708,17 @@ namespace Backend.Persistence.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("user_id");
 
+                    b.Property<DateTime?>("WorkExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("work_expires_at");
+
                     b.HasKey("Id")
                         .HasName("pk_problem_submissions");
+
+                    b.HasIndex("DispatchToken")
+                        .IsUnique()
+                        .HasDatabaseName("ix_problem_submissions_dispatch_token")
+                        .HasFilter("dispatch_token IS NOT NULL");
 
                     b.HasIndex("ProfileId")
                         .HasDatabaseName("ix_problem_submissions_profile_id");
@@ -1716,7 +1729,15 @@ namespace Backend.Persistence.Migrations
                     b.HasIndex("ProblemId", "UserId")
                         .HasDatabaseName("ix_problem_submissions_problem_id_user_id");
 
-                    b.ToTable("problem_submissions", (string)null);
+                    b.HasIndex(new[] { "UserId" }, "ux_problem_submissions_one_live_active_per_user")
+                        .IsUnique()
+                        .HasDatabaseName("ux_problem_submissions_one_live_active_per_user")
+                        .HasFilter("is_deleted = false AND status IN ('Queued', 'Running')");
+
+                    b.ToTable("problem_submissions", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_problem_submissions_live_active_lease", "is_deleted OR status NOT IN ('Queued', 'Running') OR (dispatch_token IS NOT NULL AND dispatch_token <> '00000000-0000-0000-0000-000000000000' AND work_expires_at IS NOT NULL)");
+                        });
                 });
 
             modelBuilder.Entity("Backend.Persistence.Entities.Judge.ProblemTestResult", b =>
@@ -1727,6 +1748,14 @@ namespace Backend.Persistence.Migrations
                         .HasColumnName("id");
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<int?>("CapturedOrder")
+                        .HasColumnType("integer")
+                        .HasColumnName("captured_order");
+
+                    b.Property<bool?>("CapturedVisible")
+                        .HasColumnType("boolean")
+                        .HasColumnName("captured_visible");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -1744,7 +1773,7 @@ namespace Backend.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("has_student_diagnostics");
 
-                    b.Property<bool>("IsAccepted")
+                    b.Property<bool?>("IsAccepted")
                         .HasColumnType("boolean")
                         .HasColumnName("is_accepted");
 
@@ -1785,7 +1814,20 @@ namespace Backend.Persistence.Migrations
                     b.HasIndex("TestCaseId")
                         .HasDatabaseName("ix_problem_test_results_test_case_id");
 
-                    b.ToTable("problem_test_results", (string)null);
+                    b.HasIndex("SubmissionId", "CapturedOrder")
+                        .IsUnique()
+                        .HasDatabaseName("ix_problem_test_results_submission_id_captured_order")
+                        .HasFilter("is_deleted = false AND captured_order IS NOT NULL");
+
+                    b.HasIndex("SubmissionId", "TestCaseId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_problem_test_results_submission_id_test_case_id")
+                        .HasFilter("is_deleted = false AND captured_order IS NOT NULL");
+
+                    b.ToTable("problem_test_results", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_problem_test_results_capture", "(captured_order IS NULL AND captured_visible IS NULL AND is_accepted IS NOT NULL) OR (captured_order IS NOT NULL AND captured_visible IS NOT NULL)");
+                        });
                 });
 
             modelBuilder.Entity("Backend.Persistence.Entities.Learning.ActivityProgress", b =>
