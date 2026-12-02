@@ -9,6 +9,7 @@ public class ProblemTestCase : BaseEntity, ISoftDeletable
     public int OrderIndex { get; set; }
     public string Input { get; set; } = default!;
     public string ExpectedOutput { get; set; } = default!;
+    public bool IsVisible { get; set; }
 
     public bool IsDeleted { get; set; } = false;
     public DateTime? DeletedAt { get; set; }

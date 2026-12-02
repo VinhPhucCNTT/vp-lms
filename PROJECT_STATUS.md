@@ -14,9 +14,13 @@ Milestone 7B (Baseline Question Types and Flags) is implemented and manually acc
 
 Milestone 7C.1 (Password-Protected Assessment Participation) is implemented and manually accepted.
 
-Milestone 7C.2 (Grouped Question Selection and Shuffling) is implemented and manually accepted. Required baseline Student Assessment Participation is accepted with request-driven expiry. Final Milestone 7 closure is pending acceptance of the optional 7D true/false extension.
+Milestone 7C.2 (Grouped Question Selection and Shuffling) is implemented and manually accepted.
 
-Milestone 7D (True/False Participation) is implemented. Manual browser acceptance is pending.
+Milestone 7D (True/False Participation) is implemented and manually accepted.
+
+Milestone 7 (Student Assessment Participation) is complete within the agreed MVP scope, including request-driven expiry. Instructor assessment functionality remains deferred.
+
+Milestone 8A.1 (Secure Coding Problem Foundation) is implemented and awaiting review. Enrolled students can read published problem details and retrieve their own existing submissions. Submission validation is in place, and valid requests return HTTP 503 without creating a submission or contacting RabbitMQ. Actual judging begins in 8A.2.
 
 ## Completed and verified
 
@@ -153,7 +157,7 @@ The command exits without serving requests or running the development seeder. Th
 - Attempt #1 earned 4/4 correct, 10/10 points and a score of 10 out of 10. The previous result remained available before the retake. Attempt #2 drew another valid combination and earned 3/4 correct, 7/10 points and a score of 7 out of 10 after one 3-point question was skipped.
 
 - Grouped assessments validate every live candidate and reject mixed membership. A new attempt draws distinct questions within each group, shuffles them in group order, and captures the configured points per drawn question. Ungrouped assessments keep their existing order and individual weights.
-- Automated verification passed 119 database-free tests, 137 PostgreSQL integration tests, and the backend Release and Vite production builds. TypeScript remained at the same 97 diagnostics.
+- The committed baseline passed 120 database-free tests, including the startup regression test, and 137 PostgreSQL integration tests. The backend Release and Vite production builds passed, and TypeScript remained at the same 97 diagnostics. The earlier count of 119 preceded the committed startup regression test.
 - Fixed a Development startup failure caused by Scrutor registering question-selection records through `IEquatable<T>`. A database-free startup regression test now validates the API service provider.
 - Apply `20261201100257_AssessmentQuestionGroups` using the configured development migration workflow before starting the API in Development. Existing questions remain ungrouped and existing password credentials require no conversion for this migration.
 - Disposable PostgreSQL checks verified fresh and upgrade migrations and repeat seeding. The upgrade preserved existing question and attempt IDs, active and finalized attempts, captured weights, answer versions, flags, deadlines, password hashes, assignments and attachments. Repeat seeding preserved group edits and soft-deleted fixture state.
@@ -165,6 +169,12 @@ The command exits without serving requests or running the development seeder. Th
 - The shared grouped and ungrouped attempt flow validates explicit Boolean keys and answers, omits keys from student responses, and gives full credit for a matching answer using captured points. The workspace restores acknowledged False as answered. Skipping awards zero points.
 - No migration is needed. The existing **Welcome Quiz** uses its original True key. **Programming True/False Check** in **Introduction to Programming → Getting Started with Programming** provides a separate False-key fixture.
 - Disposable PostgreSQL checks verified fresh seeding, an upgrade from the 7C.2 seed with existing Welcome Quiz history, and repeat seeding. Existing assessment, group, lesson and assignment fixture records were preserved.
+- Manual frontend acceptance confirmed the existing Welcome Quiz produced the expected aggregate result for True. In Programming True/False Check, changing True to False counted as answered after acknowledgment. False and the question flag survived reload and standalone resume. Submitting the correct False answer produced the expected aggregate result.
+
+## Milestone 8A.1 verification
+
+- Automated verification passed 143 database-free tests, 157 PostgreSQL integration tests, and the backend solution Release build. Disposable PostgreSQL checks passed for fresh, upgrade from 7D, and repeat seeding. The upgrade preserved existing assessment attempts, assignment drafts, coding submissions, custom records, and soft-deleted fixtures.
+- Apply `20261201191305_CodingProblemFoundation` before starting the new API. Development seeding provisions the known visible example, hidden case, and trusted Python profile for **Introduction to VP-LMS → Welcome to the Course → Add Two Numbers**. The source contract accepts up to 65,536 UTF-8 bytes. Browser and judge execution acceptance remain deferred.
 
 ## Current known issues
 
@@ -174,6 +184,7 @@ The command exits without serving requests or running the development seeder. Th
 - The backend test-project build reported vulnerability warnings for AutoMapper 16.1.1 (`NU1903`, `GHSA-6vhm-j9h7-f9gh` and `GHSA-gpwp-5797-mjff`). Dependency remediation is outstanding.
 - A process crash or ambiguous database commit may leave an orphaned physical assignment file. Unlinked assignment assets remain private.
 - The student sidebar lacks an Assignments link.
+- The assessment countdown sometimes has poor text and icon contrast in its yellow warning state in dark mode. Browser-extension interference, including Dark Reader, is possible. The cause is unconfirmed and visual cleanup is deferred.
 - Assessment expiry is request-driven. An abandoned attempt may remain unfinalized until an authorized attempt request processes it. Attempt deadlines and point weights are fixed, while prompts, options, and grading keys still reference the current assessment question.
 - Unsaved assessment drafts live in the open page. In-app links and browser unload can warn about unresolved edits. Same-document history navigation and abrupt termination can bypass those warnings.
 - Markdown fragment links such as `#overview` update the URL without scrolling to the heading. The cause is unconfirmed, and internal heading-anchor support is deferred.
@@ -183,7 +194,7 @@ The command exits without serving requests or running the development seeder. Th
 
 - Lesson attachments and progress tracking are unimplemented in the student course workspace. The instructor lesson authoring workflow remains unverified.
 - Instructor attachment access, submission review, and grading. Student UI for draft attachment removal, draft cancellation, and finalized-submission withdrawal.
-- Assessment and question-group authoring, question-bank management, instructor review, detailed attempt history, and background assessment expiry.
+- Assessment and question-group authoring, question-bank management, instructor review, detailed student attempt history and answer review, and background assessment expiry. Optional drag-and-drop, matching, ordering and coding question types remain unsupported.
 - Coding problem listings/history and the RabbitMQ/Docker judge worker.
 - Instructor assignment authoring, admin reporting, activity feed, announcements, and gradebook.
 

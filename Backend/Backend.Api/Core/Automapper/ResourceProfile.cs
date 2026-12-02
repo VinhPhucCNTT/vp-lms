@@ -25,6 +25,5 @@ public class ActivityProfile : Profile
         CreateMap<Lesson, LessonInfo>();
         CreateMap<Assignment, AssignmentInfo>();
         CreateMap<Assessment, AssessmentInfo>();
-        CreateMap<CodingProblem, CodingProblemInfo>();
     }
 }

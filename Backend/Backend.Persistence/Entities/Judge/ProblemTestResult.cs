@@ -12,6 +12,8 @@ public class ProblemTestResult : BaseEntity, ISoftDeletable
 
     public string? RuntimeOutput { get; set; } // stdout, null means same as test case
     public string? RuntimeError { get; set; } // stderr
+    // Legacy diagnostics lack a public disclosure decision.
+    public bool HasStudentDiagnostics { get; set; }
 
     public double? ExecutionTimeMs { get; set; }
     public int? MemoryUsedKb { get; set; }

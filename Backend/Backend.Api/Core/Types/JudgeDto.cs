@@ -1,56 +1,16 @@
-using Backend.Persistence.Entities.Judge;
+using System.Text.Json.Serialization;
 
 namespace Backend.Api.Core.Types;
 
-public sealed record ProblemSubmissionRequest(
-    ProgrammingLanguage Language,
-    string SourceCode
-);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record ProblemSubmissionRequest(string? ProfileId, string? SourceCode);
+
+public sealed record CompilerProfileResponse(string Id, string Name, string Language);
 
 public sealed record ProblemSubmissionResponse(
-    string Id,
-    int OrderIndex,
-    string SubmittedCode,
-    SubmissionStatus Status,
-    string? CompileError
-) : IEntityResponse;
+    string Id, string ActivityId, string SourceCode, CompilerProfileResponse? CompilerProfile,
+    string Status, string? Diagnostic, IReadOnlyList<VisibleProblemTestResultResponse> VisibleResults,
+    IReadOnlyList<HiddenProblemTestResultResponse> HiddenResults);
 
-public sealed record CompilerRequest(
-    string Name,
-    ProgrammingLanguage Language,
-    string SourceFileName,
-    string ApplicationName,
-    string Version
-);
-
-public sealed record CompilerQueryRequest(
-    int PageNumber,
-    int PageSize,
-    string? Name,
-    ProgrammingLanguage? Language,
-    string? SourceFileName,
-    string? ApplicationName,
-    string? Version
-);
-
-public sealed record CompilerResponse(
-    string Id,
-    string Name,
-    ProgrammingLanguage Language,
-    string SourceFileName,
-    string ApplicationName,
-    string Version
-) : IEntityResponse;
-
-public sealed record CompilerProfileResponse(
-    CompilerResponse CompilerInfo,
-    string Name,
-    string CompileCmd,
-    string RunCmd
-);
-
-public sealed record CompilerProfileRequest(
-    string Name,
-    string CompileCmd,
-    string RunCmd
-);
+public sealed record VisibleProblemTestResultResponse(string TestCaseId, string Outcome, string? Stdout, string? RuntimeDiagnostic);
+public sealed record HiddenProblemTestResultResponse(string Outcome);

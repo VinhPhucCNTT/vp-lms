@@ -1,88 +1,81 @@
+using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
 using Backend.Api.Services.Submissions;
+using Backend.Persistence.Entities.Users;
+using Microsoft.AspNetCore.Antiforgery;
 using Sqids;
 
 namespace Backend.Api.Endpoints;
 
 public static class JudgeSubmissionEndpoints
 {
-    public static void AddJudgeSubmissionEndpoints(
-        this IEndpointRouteBuilder route)
+    public static void AddJudgeSubmissionEndpoints(this IEndpointRouteBuilder route)
     {
-        var group =
-            route.MapGroup("/api/coding-submissions")
-                .WithTags("Coding Submissions");
+        var group = route.MapGroup("/api/coding-submissions").WithTags("Coding Submissions")
+            .RequireAuthorization(policy => policy.RequireRole(nameof(UserRoles.Student)));
 
-        group.MapPost(
-            "/{activityId}",
-            HandleSend)
-        .RequireAuthorization("IsStudent");
-
-        group.MapGet(
-            "/{submissionId}",
-            HandleGet)
-        .RequireAuthorization("IsStudent");
+        group.MapPost("/{activityId}", HandleSubmit).AddEndpointFilter(ValidateAntiforgeryAsync);
+        group.MapGet("/{submissionId}", HandleGet);
+        group.MapGet("/{activityId}/{submissionId}", HandleGet);
     }
 
-    private static async Task<IResult> HandleSend(
-        string activityId,
-        ProblemSubmissionRequest request,
-        SqidsEncoder<long> sqidsEncoder,
-        IProblemSubmissionService judgeSubmissionService,
-        CancellationToken ct)
+    private static async Task<IResult> HandleSubmit(string activityId, ProblemSubmissionRequest request,
+        SqidsEncoder<long> sqids, IProblemSubmissionService service, CancellationToken ct)
     {
-        var decoded =
-            sqidsEncoder.Decode(activityId);
+        var activity = sqids.Decode(activityId);
+        if (activity.Count != 1)
+            return TypedResults.BadRequest();
 
-        if (decoded.Count != 1)
+        var profile = request.ProfileId is { Length: > 0 } value ? sqids.Decode(value) : [];
+        if (profile.Count != 1)
+            return TypedResults.BadRequest(new Error("judge.invalid_profile", "Select an available compiler profile for this problem."));
+
+        var error = await service.ValidateSubmitAsync(activity[0], profile[0], request.SourceCode, ct);
+        return error.Code switch
         {
-            return TypedResults.BadRequest(
-                "Invalid activity ID.");
-        }
-
-        var result = await judgeSubmissionService.Send(decoded[0], request, ct);
-
-        if (!result.IsSuccess)
-        {
-            return result.Error?.Code switch
-            {
-                "forbidden" =>
-                    TypedResults.Forbid(),
-
-                "not_found" =>
-                    TypedResults.NotFound(result.Error.Message),
-
-                "internal" =>
-                    TypedResults.InternalServerError(),
-
-                _ =>
-                    TypedResults.BadRequest(
-                        result.Error?.Message ??
-                        "Unable to create submission.")
-            };
-        }
-
-        return TypedResults.Ok(result.Value);
+            ProblemSubmissionService.NotFoundCode => TypedResults.NotFound(error),
+            ProblemSubmissionService.UnavailableCode => TypedResults.Json(error, statusCode: StatusCodes.Status503ServiceUnavailable),
+            _ => TypedResults.BadRequest(error)
+        };
     }
 
-    private static async Task<IResult> HandleGet(
-        string submissionId,
-        SqidsEncoder<long> sqidsEncoder,
-        IProblemSubmissionService problemSubmissionService,
-        CancellationToken ct)
+    private static async Task<IResult> HandleGet(string? activityId, string submissionId, HttpContext http, SqidsEncoder<long> sqids,
+        IProblemSubmissionService service, CancellationToken ct)
     {
-        var decoded =
-            sqidsEncoder.Decode(submissionId);
+        var submission = sqids.Decode(submissionId);
+        if (submission.Count != 1)
+            return TypedResults.BadRequest();
 
-        if (decoded.Count != 1)
+        long? expectedActivityId = null;
+        if (activityId is not null)
         {
-            return TypedResults.BadRequest(
-                "Invalid submission ID.");
+            var activity = sqids.Decode(activityId);
+            if (activity.Count != 1)
+                return TypedResults.BadRequest();
+
+            expectedActivityId = activity[0];
         }
 
-        var result = await problemSubmissionService.Get(decoded[0], ct);
-        return result is not null
-            ? TypedResults.Ok(result)
-            : TypedResults.NotFound();
+        var response = await service.GetAsync(expectedActivityId, submission[0], ct);
+        if (response is null)
+            return TypedResults.NotFound();
+
+        http.Response.Headers.CacheControl = "private, no-store";
+        return TypedResults.Ok(response);
+    }
+
+    private static async ValueTask<object?> ValidateAntiforgeryAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    {
+        var antiforgery = context.HttpContext.RequestServices.GetRequiredService<IAntiforgery>();
+        try
+        {
+            await antiforgery.ValidateRequestAsync(context.HttpContext);
+        }
+        catch (AntiforgeryValidationException)
+        {
+            return TypedResults.BadRequest(new Error("antiforgery.invalid", "Antiforgery validation failed."));
+        }
+
+        return await next(context);
     }
 }

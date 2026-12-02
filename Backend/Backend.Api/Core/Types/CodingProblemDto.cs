@@ -1,35 +1,8 @@
-using Backend.Persistence.Entities.Content;
-
 namespace Backend.Api.Core.Types;
 
-public sealed record CodingProblemInfo(
-    string ProblemStatementMarkdown,
-    string? ConstraintsMarkdown,
-    string FunctionSignature,
-    int TimeLimitMs,
-    int MemoryLimitMb,
-    bool IsPractice,
-    ProblemDifficulty Difficulty
-);
-
-public sealed record CodingProblemRequest(
-    ActivityRequestInfo ActivityInfo,
-    CodingProblemInfo Info
-);
-
 public sealed record CodingProblemResponse(
-    ActivityDetailResponse ActivityInfo,
-    CodingProblemInfo Info
-);
+    string ActivityId, string CourseId, string Title, string ProblemStatementMarkdown, string? ConstraintsMarkdown,
+    string Difficulty, int TimeLimitMs, int MemoryLimitMb, IReadOnlyList<ProblemTestCaseResponse> Examples,
+    IReadOnlyList<CompilerProfileResponse> CompilerProfiles);
 
-public sealed record ProblemTestCaseRequest(
-    string Input,
-    string ExpectedOutput
-);
-
-public sealed record ProblemTestCaseResponse(
-    string Id,
-    int OrderIndex,
-    string Input,
-    string ExpectedOutput
-) : IEntityResponse;
+public sealed record ProblemTestCaseResponse(string Id, string Input, string ExpectedOutput);

@@ -11,6 +11,7 @@ public class CompilerProfile : BaseEntity, ISoftDeletable
     public string Name { get; set; } = "";
     public string CompileCmd { get; set; } = "";
     public string RunCmd { get; set; } = "";
+    public bool IsTrusted { get; set; }
 
     public bool IsDeleted { get; set; } = false;
     public DateTime? DeletedAt { get; set; }

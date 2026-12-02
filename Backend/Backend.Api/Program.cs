@@ -95,9 +95,6 @@ builder.Services.AddSingleton(_ =>
     })
 );
 
-builder.Services.Configure<RabbitMqOptions>(
-    builder.Configuration.GetSection("RabbitMq"));
-
 // [[ AUTHENTICATION ]]
 
 builder.Services.AddAuthentication(options =>
@@ -152,7 +149,6 @@ builder.Services.Scan(scan => scan
             "Backend.Api.Services.Content",
             "Backend.Api.Services.Courses",
             "Backend.Api.Services.Dashboard",
-            "Backend.Api.Services.Judge",
             "Backend.Api.Services.Submissions",
             "Backend.Api.Services.Users"
         )
@@ -224,7 +220,6 @@ app.AddAssignmentEndpoints();
 app.AddFileEndpoints();
 app.AddAssessmentEndpoints();
 app.AddUserEndpoints();
-app.AddCompilerEndpoints();
 app.AddCodingProblemEndpoints();
 app.AddJudgeSubmissionEndpoints();
 app.AddDashboardEndpoints();

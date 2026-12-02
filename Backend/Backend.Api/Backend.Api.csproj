@@ -5,6 +5,9 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Backend.Api.Tests" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="AutoMapper" Version="16.1.1" />
@@ -18,7 +21,6 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.5" />
     <PackageReference Include="Microsoft.OpenApi" Version="2.7.5" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
-    <PackageReference Include="RabbitMQ.AMQP.Client" Version="1.4.0" />
     <PackageReference Include="Scalar.AspNetCore" Version="2.13.20" />
     <PackageReference Include="Scrutor" Version="7.0.0" />
     <PackageReference Include="Sqids" Version="3.2.1" />
@@ -27,7 +29,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Backend.Persistence\Backend.Persistence.csproj" />
-    <ProjectReference Include="..\Backend.Judge.Contracts\Backend.Judge.Contracts.csproj" />
   </ItemGroup>
 
 </Project>

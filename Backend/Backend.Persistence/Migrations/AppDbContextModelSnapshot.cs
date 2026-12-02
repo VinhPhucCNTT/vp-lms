@@ -1016,6 +1016,10 @@ namespace Backend.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("is_deleted");
 
+                    b.Property<bool>("IsVisible")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_visible");
+
                     b.Property<int>("OrderIndex")
                         .HasColumnType("integer")
                         .HasColumnName("order_index");
@@ -1610,6 +1614,10 @@ namespace Backend.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("is_deleted");
 
+                    b.Property<bool>("IsTrusted")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_trusted");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasColumnType("text")
@@ -1731,6 +1739,10 @@ namespace Backend.Persistence.Migrations
                     b.Property<double?>("ExecutionTimeMs")
                         .HasColumnType("double precision")
                         .HasColumnName("execution_time_ms");
+
+                    b.Property<bool>("HasStudentDiagnostics")
+                        .HasColumnType("boolean")
+                        .HasColumnName("has_student_diagnostics");
 
                     b.Property<bool>("IsAccepted")
                         .HasColumnType("boolean")
