@@ -190,6 +190,7 @@ The command exits without serving requests or running the development seeder. Th
 - The Python runner uses the guarded claim and finalization path, a pinned image, fresh restricted containers, bounded I/O, and scoped cleanup. Public submission dispatch remains disabled and the worker host still does not register a consumer.
 - The pinned image built on Docker Desktop. An unstarted container reported the configured isolation and resource settings and was removed. The daemon lacks advertised AppArmor support, so enforcing runtime isolation and controlled program execution still need verification on the isolated Linux judge host.
 - Automated verification passed 162 database-free tests and 175 guarded PostgreSQL integration tests. The opt-in real Docker execution test was skipped. The backend solution Release build passed, EF reported no pending model changes, and frontend files were untouched.
+- On 2026-12-03 the first controlled Ubuntu VM run failed with `SystemError` instead of `WrongAnswer`. No judge containers remained. Source review confirmed a mismatch with the VM's suffixed AppArmor capability and fixed compatibility with omitted empty image volume metadata. The smoke test now reports the execution stage and completed case count. The backend Release build and 167 database-free tests passed after the changes. Step 2 awaits a successful VM rerun.
 
 ## Current known issues
 

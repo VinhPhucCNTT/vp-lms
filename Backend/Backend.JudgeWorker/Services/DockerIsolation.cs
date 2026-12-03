@@ -9,7 +9,7 @@ internal static class DockerIsolation
     internal const string User = "10001:10001";
     internal const string Label = "org.vp-lms.python-judge.installation";
     internal const string RecipeLabel = "org.vp-lms.python-judge.recipe";
-    internal const string Recipe = "restricted-python-v1";
+    internal const string Recipe = "restricted-python-v2";
     internal const string Source = "/submission/main.py";
     internal const string Scratch = "rw,noexec,nosuid,nodev,size=16m,mode=1777";
     internal const string DockerProfile = "docker-default";
@@ -33,11 +33,15 @@ internal static class DockerIsolation
         using var doc = JsonDocument.Parse(json);
         var host = doc.RootElement;
         var security = host.GetProperty("SecurityOptions").EnumerateArray().Select(option => option.GetString()).ToArray();
-        Need(host.GetProperty("OSType").GetString() == "linux" && host.GetProperty("CgroupVersion").GetString() == "2" &&
-            security.Contains("name=apparmor") && security.Contains("name=seccomp,profile=builtin") &&
+        Need(host.GetProperty("OSType").GetString() == "linux" && host.GetProperty("CgroupVersion").GetString() == "2",
+            "Docker must report Linux and cgroup v2.");
+        Need(security.Any(option => option is "name=apparmor" or "name=apparmor,profile=default"),
+            "Docker did not advertise the default AppArmor profile.");
+        Need(security.Contains("name=seccomp,profile=builtin"), "Docker did not advertise built-in seccomp.");
+        Need(
             host.GetProperty("MemoryLimit").GetBoolean() && host.GetProperty("SwapLimit").GetBoolean() &&
             host.GetProperty("PidsLimit").GetBoolean() && host.GetProperty("CPUCfsQuota").GetBoolean(),
-            "Docker must support enforcing AppArmor, built-in seccomp and the required Linux cgroup limits.");
+            "Docker did not advertise all required cgroup limits.");
     }
 
     internal static void VerifyImage(string json, string expectedId)
@@ -48,7 +52,8 @@ internal static class DockerIsolation
         Need(image.GetProperty("Id").GetString() == expectedId && image.GetProperty("Os").GetString() == "linux" &&
             config.GetProperty("User").GetString() == User &&
             config.GetProperty("Labels").GetProperty(RecipeLabel).GetString() == Recipe &&
-            config.GetProperty("Volumes").ValueKind == JsonValueKind.Null,
+            (!config.TryGetProperty("Volumes", out var volumes) || volumes.ValueKind == JsonValueKind.Null ||
+                (volumes.ValueKind == JsonValueKind.Object && !volumes.EnumerateObject().Any())),
             "The pinned image does not match the restricted Python recipe.");
     }
 

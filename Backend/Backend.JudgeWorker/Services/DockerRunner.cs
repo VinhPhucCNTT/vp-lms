@@ -37,29 +37,36 @@ internal sealed class DockerRunner(IOptions<JudgeOptions> settings, ILogger<Dock
     {
         if (!OperatingSystem.IsLinux() || !options.ValidHostConfiguration || IsQuarantined ||
             JudgeSource.Validate(source) != JudgeSourceValidation.Valid)
-            throw new JudgeInfrastructureException("The dedicated Linux judge host is unavailable or quarantined.");
+            throw new JudgeInfrastructureException("host-configuration: The dedicated Linux judge host is unavailable or quarantined.");
 
-        EnsureRealDirectory(Path.GetDirectoryName(HostLock)!);
-        if (File.GetAttributes(HostLock).HasFlag(FileAttributes.ReparsePoint))
-            throw new JudgeInfrastructureException("The judge host lock must be a regular file.");
-        var hostLock = new FileStream(HostLock, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        var root = Path.Combine(Path.GetFullPath(options.WorkspaceRoot), $"vp-lms-python-{options.InstallationId:N}");
+        FileStream? hostLock = null;
         string? workspace = null;
+        var stage = "host-lock";
         try
         {
+            EnsureRealDirectory(Path.GetDirectoryName(HostLock)!);
+            if (!File.Exists(HostLock) || File.GetAttributes(HostLock).HasFlag(FileAttributes.ReparsePoint))
+                throw new JudgeInfrastructureException("The judge host lock is missing, inaccessible or a symlink.");
+            hostLock = new FileStream(HostLock, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            stage = "workspace-setup";
+            var root = Path.Combine(Path.GetFullPath(options.WorkspaceRoot), $"vp-lms-python-{options.InstallationId:N}");
             EnsureRealDirectory(options.WorkspaceRoot);
             VerifyHostInstallation(hostLock, root);
             Directory.CreateDirectory(root, WorkspaceMode);
             EnsureRealDirectory(root);
+            stage = "host-preflight";
             DockerIsolation.VerifyHost(await RequiredAsync(["info", "--format", "{{json .}}"], ct));
+            stage = "reconciliation";
             using (var reconciliation = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 reconciliation.CancelAfter(JudgeOptions.CleanupBudget);
                 await ReconcileAsync(root, reconciliation.Token);
             }
+            stage = "image-preflight";
             DockerIsolation.VerifyImage(await RequiredAsync(
                 ["image", "inspect", "--format", "{{json .}}", options.PythonImageId], ct), options.PythonImageId);
 
+            stage = "source-preparation";
             workspace = Path.Combine(root, $"run-{Guid.NewGuid():N}");
             Directory.CreateDirectory(workspace, WorkspaceMode);
             var sourceFile = Path.Combine(workspace, TrustedCompilerProfiles.PythonSourceFile);
@@ -67,7 +74,7 @@ internal sealed class DockerRunner(IOptions<JudgeOptions> settings, ILogger<Dock
             File.SetUnixFileMode(sourceFile, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
             return new Workspace(this, root, workspace, sourceFile, hostLock);
         }
-        catch
+        catch (Exception error)
         {
             try
             {
@@ -80,9 +87,9 @@ internal sealed class DockerRunner(IOptions<JudgeOptions> settings, ILogger<Dock
             }
             finally
             {
-                hostLock.Dispose();
+                hostLock?.Dispose();
             }
-            throw;
+            throw new JudgeInfrastructureException($"{stage}: {SafeReason(error)}");
         }
     }
 
@@ -105,23 +112,30 @@ internal sealed class DockerRunner(IOptions<JudgeOptions> settings, ILogger<Dock
         var verdict = new PythonCaseResult(PythonCaseStatus.InfrastructureError);
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(job);
         startup.CancelAfter(options.StartupMilliseconds);
+        var stage = "container-create";
         try
         {
             var created = await cli.RunAsync(DockerIsolation.CreateArguments(options, name, sourceFile, memoryMb), startup.Token);
             if (created.ExitCode == 0 && ContainerId.IsMatch(created.Stdout.Trim()))
             {
                 id = created.Stdout.Trim();
+                stage = "container-inspect";
                 var config = await RequiredAsync(["container", "inspect", "--format", "{{json .}}", id], startup.Token);
                 DockerIsolation.VerifyContainer(config, options, name, sourceFile, memoryMb);
+                stage = "container-attach";
                 verdict = await cli.AttachAsync(id, input, programLimit, options.StdoutBytes, options.StderrBytes, startup.Token, job);
                 if (verdict.Status == PythonCaseStatus.Exited)
+                {
+                    stage = "container-exit-check";
                     await VerifyExitAsync(id, verdict.ExitCode, job);
+                }
             }
+            else
+                throw new JudgeInfrastructureException("Docker did not confirm creation with a container ID.");
         }
         catch (Exception error)
         {
-            var reason = error is JudgeInfrastructureException ? error.Message : error.GetType().Name;
-            logger.LogWarning("Python judge case did not complete for {ContainerName}. Reason {Reason}", name, reason);
+            logger.LogWarning("Python judge case stopped at {Stage} for {ContainerName}. Reason {Reason}", stage, name, SafeReason(error));
             verdict = new PythonCaseResult(PythonCaseStatus.InfrastructureError);
         }
         finally
@@ -266,6 +280,9 @@ internal sealed class DockerRunner(IOptions<JudgeOptions> settings, ILogger<Dock
         Volatile.Write(ref quarantined, 1);
         logger.LogError("{Reason} Installation {InstallationId} is blocked.", safeReason, options.InstallationId);
     }
+
+    private static string SafeReason(Exception error) =>
+        error is JudgeInfrastructureException ? error.Message : error.GetType().Name;
 
     private sealed class Workspace(DockerRunner owner, string root, string directory, string source, FileStream hostLock) : IPythonWorkspace
     {

@@ -21,31 +21,35 @@ internal sealed class JudgeService(IDockerRunner runner, IOptions<JudgeOptions> 
     public async Task<JudgeResult> JudgeAsync(JudgeClaim claim, long claimStartedTimestamp, CancellationToken ct)
     {
         List<JudgeCaseOutcome> completed = [];
-        if (!options.ValidLimits || !ValidClaim(claim))
-            return new JudgeResult(SubmissionStatus.SystemError, completed);
+        if (!options.ValidLimits)
+            return InfrastructureFailure("job-validation", "The worker limits are invalid.");
+        if (!ValidClaim(claim))
+            return InfrastructureFailure("claim-validation", "The captured claim is invalid.");
 
         // Starting the monotonic clock before ClaimAsync also charges time spent in PostgreSQL.
         var remainingLease = TimeSpan.FromSeconds(claim.RunningSeconds) - Stopwatch.GetElapsedTime(claimStartedTimestamp);
         var budget = remainingLease - JudgeOptions.CleanupBudget - JudgeOptions.FinalizationReserve;
         budget = budget < TimeSpan.FromMilliseconds(options.JobMilliseconds) ? budget : TimeSpan.FromMilliseconds(options.JobMilliseconds);
         if (budget <= TimeSpan.Zero)
-            return new JudgeResult(SubmissionStatus.SystemError, completed);
+            return InfrastructureFailure("job-budget", "The claim has insufficient time remaining.");
 
         var result = SubmissionStatus.Accepted;
         using var job = CancellationTokenSource.CreateLinkedTokenSource(ct);
         job.CancelAfter(budget);
         var programLimit = TimeSpan.FromMilliseconds(Math.Min(claim.TimeLimitMs, options.MaxProgramMilliseconds));
         var memoryMb = Math.Min(claim.MemoryLimitMb, options.MemoryCeilingMb);
+        var stage = "workspace-open";
         try
         {
             job.Token.ThrowIfCancellationRequested();
             await using var workspace = await runner.OpenAsync(claim.SourceCode, job.Token);
+            stage = "case-execution";
             foreach (var test in claim.Cases)
             {
                 job.Token.ThrowIfCancellationRequested();
                 var execution = await workspace.RunAsync(test.Input, memoryMb, programLimit, job.Token);
                 if (execution.Status == PythonCaseStatus.InfrastructureError)
-                    return new JudgeResult(SubmissionStatus.SystemError, completed);
+                    return InfrastructureFailure(stage, "The runner reported an infrastructure failure.");
 
                 var status = Classify(test, execution);
                 if (result == SubmissionStatus.Accepted && status != SubmissionStatus.Accepted)
@@ -57,17 +61,24 @@ internal sealed class JudgeService(IDockerRunner runner, IOptions<JudgeOptions> 
                     disclose ? JudgeStudentDiagnostics.Sanitize(execution.Stdout) : null,
                     disclose ? RuntimeDiagnostic(execution) : null));
                 if (execution.CleanupUnconfirmed)
-                    return new JudgeResult(SubmissionStatus.SystemError, completed);
+                    return InfrastructureFailure("container-cleanup", "Container removal was unconfirmed.");
             }
+            stage = "workspace-cleanup";
         }
         catch (Exception error)
         {
             var reason = error is JudgeInfrastructureException ? error.Message : error.GetType().Name;
-            logger.LogWarning("Python judge stopped submission {SubmissionId}. Reason {Reason}", claim.SubmissionId, reason);
-            return new JudgeResult(SubmissionStatus.SystemError, completed);
+            return InfrastructureFailure(stage, reason);
         }
 
         return new JudgeResult(result, completed);
+
+        JudgeResult InfrastructureFailure(string failureStage, string reason)
+        {
+            logger.LogWarning("Python judge stopped at {Stage} after {CompletedCount}/{CaseCount} cases. Reason {Reason}",
+                failureStage, completed.Count, claim.Cases.Count, reason);
+            return new JudgeResult(SubmissionStatus.SystemError, completed);
+        }
     }
 
     internal static bool OutputsEqual(string actual, string expected) =>

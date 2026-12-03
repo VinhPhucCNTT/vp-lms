@@ -3,13 +3,14 @@ using Backend.JudgeWorker.Configuration;
 using Backend.JudgeWorker.Services;
 using Backend.Persistence.Entities.Judge;
 using Backend.Persistence.Judge;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Xunit.Abstractions;
 
 namespace Backend.Api.Tests.Core;
 
 [Trait("Category", "ControlledDocker")]
-public sealed class ControlledPythonDockerTests
+public sealed class ControlledPythonDockerTests(ITestOutputHelper output)
 {
     [ControlledDockerFact]
     public async Task RunsOnlyTheReviewedProgramUnderTheProductionIsolationChecks()
@@ -20,8 +21,8 @@ public sealed class ControlledPythonDockerTests
             PythonImageId = Environment.GetEnvironmentVariable("VP_LMS_DOCKER_SMOKE_IMAGE_ID")!,
             InstallationId = Guid.Parse(Environment.GetEnvironmentVariable("VP_LMS_DOCKER_SMOKE_INSTALLATION_ID")!)
         });
-        var runner = new DockerRunner(settings, NullLogger<DockerRunner>.Instance);
-        var judge = new JudgeService(runner, settings, Options.Create(new JudgeLifecycleLimits()), NullLogger<JudgeService>.Instance);
+        var runner = new DockerRunner(settings, new TestLogger<DockerRunner>(output));
+        var judge = new JudgeService(runner, settings, Options.Create(new JudgeLifecycleLimits()), new TestLogger<JudgeService>(output));
         var cases = new JudgeClaimCase[]
         {
             new(1, 0, true, "sum 2 3", "5"),
@@ -59,7 +60,8 @@ public sealed class ControlledPythonDockerTests
             """;
         var verdict = await judge.JudgeAsync(new JudgeClaim(1, reviewedSource, 1000, 128, cases),
             Stopwatch.GetTimestamp(), CancellationToken.None);
-        Assert.Equal(SubmissionStatus.WrongAnswer, verdict.Status);
+        Assert.True(verdict.Status == SubmissionStatus.WrongAnswer,
+            $"Expected WrongAnswer, got {verdict.Status}. Completed {verdict.Outcomes.Count}/{cases.Length} cases. See test output for the execution stage.");
         Assert.Equal(new[] { true, false, false, false, false, false, true, true }, verdict.Outcomes.Select(row => row.Passed));
         Assert.Contains("exited with status", verdict.Outcomes[2].RuntimeDiagnostic);
         Assert.False(verdict.Outcomes[3].HasStudentDiagnostics);
@@ -69,6 +71,18 @@ public sealed class ControlledPythonDockerTests
         Assert.False(runner.IsQuarantined);
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(settings.Value.WorkspaceRoot,
             $"vp-lms-python-{settings.Value.InstallationId:N}")));
+    }
+
+    private sealed class TestLogger<T>(ITestOutputHelper output) : ILogger<T>
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => logLevel is >= LogLevel.Warning and < LogLevel.None;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (IsEnabled(logLevel))
+                output.WriteLine($"{typeof(T).Name} {logLevel} {formatter(state, null)}");
+        }
     }
 
     private sealed class ControlledDockerFactAttribute : FactAttribute

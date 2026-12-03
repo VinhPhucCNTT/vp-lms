@@ -16,6 +16,7 @@ internal sealed record DockerReply(int ExitCode, string Stdout);
 internal sealed class DockerCli : IDockerCli
 {
     internal const string ReadyLine = "VP_LMS_PYTHON_READY_V1\n";
+    private const string FailurePrefix = "VP_LMS_PYTHON_FAIL_V1:";
 
     public async Task<DockerReply> RunAsync(IReadOnlyList<string> arguments, CancellationToken ct)
     {
@@ -103,13 +104,32 @@ internal sealed class DockerCli : IDockerCli
         }
     }
 
-    private static async Task ExpectReadyAsync(Stream stdout, CancellationToken ct)
+    internal static async Task ExpectReadyAsync(Stream stdout, CancellationToken ct)
     {
-        var expected = Encoding.ASCII.GetBytes(ReadyLine);
-        var actual = new byte[expected.Length];
-        await stdout.ReadExactlyAsync(actual, ct);
-        if (!actual.AsSpan().SequenceEqual(expected))
-            throw new JudgeInfrastructureException("The pinned Python launcher did not confirm its security checks.");
+        // The trusted launcher owns stdout up to this frame. Read no bytes of program output ahead of it.
+        var frame = new byte[64];
+        for (var index = 0; index < frame.Length; index++)
+        {
+            if (await stdout.ReadAsync(frame.AsMemory(index, 1), ct) == 0)
+                break;
+            if (frame[index] != (byte)'\n')
+                continue;
+
+            var line = Encoding.ASCII.GetString(frame, 0, index + 1);
+            if (line == ReadyLine)
+                return;
+            if (line.StartsWith(FailurePrefix, StringComparison.Ordinal))
+            {
+                var code = line[FailurePrefix.Length..^1];
+                if (code is "identity" or "apparmor" or "seccomp-privileges" or "capabilities" or "read-only-mount"
+                    or "network-or-socket" or "cpu-limit" or "swap-limit" or "pid-limit" or "memory-limit"
+                    or "scratch-size" or "probe-error")
+                    throw new JudgeInfrastructureException($"Trusted launcher rejected isolation ({code}).");
+            }
+            break;
+        }
+
+        throw new JudgeInfrastructureException("The pinned Python launcher did not confirm its security checks.");
     }
 
     private static async Task WriteInputAsync(Stream stdin, string input, CancellationToken ct)

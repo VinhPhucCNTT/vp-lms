@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Pipelines;
+using System.Text;
 using Backend.JudgeWorker.Configuration;
 using Backend.JudgeWorker.Services;
 using Backend.JudgeWorker.Types;
@@ -65,6 +66,11 @@ public sealed class PythonJudgeTests
             """;
         Assert.Throws<JudgeInfrastructureException>(() => DockerIsolation.VerifyHost(host));
         DockerIsolation.VerifyHost(host.Replace("name=cgroupns", "name=apparmor"));
+        DockerIsolation.VerifyHost(host.Replace("name=cgroupns", "name=apparmor,profile=default"));
+        Assert.Throws<JudgeInfrastructureException>(() =>
+            DockerIsolation.VerifyHost(host.Replace("name=cgroupns", "name=apparmor,profile=unconfined")));
+        Assert.Throws<JudgeInfrastructureException>(() => DockerIsolation.VerifyHost(
+            host.Replace("name=cgroupns", "name=apparmor,profile=default").Replace("profile=builtin", "profile=unconfined")));
     }
 
     [Fact]
@@ -73,11 +79,36 @@ public sealed class PythonJudgeTests
         var id = HostOptions().PythonImageId;
         var document = $$$$"""
             {"Id":"{{{{id}}}}","Os":"linux","Config":{"User":"10001:10001","Volumes":null,
-            "Labels":{"org.vp-lms.python-judge.recipe":"restricted-python-v1"}}}
+            "Labels":{"org.vp-lms.python-judge.recipe":"restricted-python-v2"}}}
             """;
         DockerIsolation.VerifyImage(document, id);
         Assert.Throws<JudgeInfrastructureException>(() => DockerIsolation.VerifyImage(document, "sha256:other"));
         Assert.Throws<JudgeInfrastructureException>(() => DockerIsolation.VerifyImage(document.Replace("10001:10001", "0"), id));
+        DockerIsolation.VerifyImage(document.Replace("\"Volumes\":null,", ""), id);
+        DockerIsolation.VerifyImage(document.Replace("\"Volumes\":null", "\"Volumes\":{}"), id);
+        Assert.Throws<JudgeInfrastructureException>(() =>
+            DockerIsolation.VerifyImage(document.Replace("\"Volumes\":null", "\"Volumes\":{\"/data\":{}}"), id));
+    }
+
+    [Theory]
+    [InlineData("VP_LMS_PYTHON_FAIL_V1:apparmor\n", "Trusted launcher rejected isolation (apparmor).")]
+    [InlineData("VP_LMS_PYTHON_FAIL_V1:probe-error\n", "Trusted launcher rejected isolation (probe-error).")]
+    [InlineData("VP_LMS_PYTHON_FAIL_V1:private-value\n", "The pinned Python launcher did not confirm its security checks.")]
+    [InlineData("private-value", "The pinned Python launcher did not confirm its security checks.")]
+    public async Task LauncherReportsOnlyAllowlistedFailureCodes(string frame, string expected)
+    {
+        using var stdout = new MemoryStream(Encoding.ASCII.GetBytes(frame));
+        var error = await Assert.ThrowsAsync<JudgeInfrastructureException>(() =>
+            DockerCli.ExpectReadyAsync(stdout, CancellationToken.None));
+        Assert.Equal(expected, error.Message);
+    }
+
+    [Fact]
+    public async Task LauncherReadinessLeavesProgramOutputUnread()
+    {
+        using var stdout = new MemoryStream(Encoding.ASCII.GetBytes(DockerCli.ReadyLine + "case output"));
+        await DockerCli.ExpectReadyAsync(stdout, CancellationToken.None);
+        Assert.Equal(DockerCli.ReadyLine.Length, stdout.Position);
     }
 
     [Fact]
