@@ -42,7 +42,7 @@ internal sealed class DockerCli : IDockerCli
     public async Task<PythonCaseResult> AttachAsync(string containerId, string input, TimeSpan programLimit,
         int stdoutBytes, int stderrBytes, CancellationToken startup, CancellationToken job)
     {
-        using var process = Start(["start", "--attach", "--interactive", containerId], attach: true);
+        using var process = StartAttached(containerId);
         using var runtime = CancellationTokenSource.CreateLinkedTokenSource(job);
         var overflow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var stderr = DrainAsync(process.StandardError.BaseStream, stderrBytes, false, overflow, runtime.Token);
@@ -111,7 +111,9 @@ internal sealed class DockerCli : IDockerCli
         for (var index = 0; index < frame.Length; index++)
         {
             if (await stdout.ReadAsync(frame.AsMemory(index, 1), ct) == 0)
-                break;
+                throw new JudgeInfrastructureException(index == 0
+                    ? "Docker attach stdout closed before the launcher frame."
+                    : "Docker attach stdout closed during the launcher frame.");
             if (frame[index] != (byte)'\n')
                 continue;
 
@@ -126,13 +128,13 @@ internal sealed class DockerCli : IDockerCli
                     or "scratch-size" or "probe-error")
                     throw new JudgeInfrastructureException($"Trusted launcher rejected isolation ({code}).");
             }
-            break;
+            throw new JudgeInfrastructureException("Unrecognized launcher frame.");
         }
 
-        throw new JudgeInfrastructureException("The pinned Python launcher did not confirm its security checks.");
+        throw new JudgeInfrastructureException("Launcher frame exceeded its length limit.");
     }
 
-    private static async Task WriteInputAsync(Stream stdin, string input, CancellationToken ct)
+    internal static async Task WriteInputAsync(Stream stdin, string input, CancellationToken ct)
     {
         try
         {
@@ -163,6 +165,9 @@ internal sealed class DockerCli : IDockerCli
             throw new IOException("Docker input or output transport failed.", await failed.Task);
         await done;
     }
+
+    internal static Process StartAttached(string containerId) =>
+        Start(["start", "--attach", "--interactive", containerId], attach: true);
 
     private static Process Start(IReadOnlyList<string> arguments, bool attach)
     {

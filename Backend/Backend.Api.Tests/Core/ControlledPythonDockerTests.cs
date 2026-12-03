@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using Backend.JudgeWorker.Types;
 using Backend.JudgeWorker.Configuration;
 using Backend.JudgeWorker.Services;
 using Backend.Persistence.Entities.Judge;
@@ -15,12 +18,7 @@ public sealed class ControlledPythonDockerTests(ITestOutputHelper output)
     [ControlledDockerFact]
     public async Task RunsOnlyTheReviewedProgramUnderTheProductionIsolationChecks()
     {
-        var settings = Options.Create(new JudgeOptions
-        {
-            WorkspaceRoot = Environment.GetEnvironmentVariable("VP_LMS_DOCKER_SMOKE_ROOT")!,
-            PythonImageId = Environment.GetEnvironmentVariable("VP_LMS_DOCKER_SMOKE_IMAGE_ID")!,
-            InstallationId = Guid.Parse(Environment.GetEnvironmentVariable("VP_LMS_DOCKER_SMOKE_INSTALLATION_ID")!)
-        });
+        var settings = SmokeSettings();
         var runner = new DockerRunner(settings, new TestLogger<DockerRunner>(output));
         var judge = new JudgeService(runner, settings, Options.Create(new JudgeLifecycleLimits()), new TestLogger<JudgeService>(output));
         var cases = new JudgeClaimCase[]
@@ -71,6 +69,95 @@ public sealed class ControlledPythonDockerTests(ITestOutputHelper output)
         Assert.False(runner.IsQuarantined);
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(settings.Value.WorkspaceRoot,
             $"vp-lms-python-{settings.Value.InstallationId:N}")));
+    }
+
+    private static IOptions<JudgeOptions> SmokeSettings() =>
+        Options.Create(new JudgeOptions
+        {
+            WorkspaceRoot = Environment.GetEnvironmentVariable("VP_LMS_DOCKER_SMOKE_ROOT")!,
+            PythonImageId = Environment.GetEnvironmentVariable("VP_LMS_DOCKER_SMOKE_IMAGE_ID")!,
+            InstallationId = Guid.Parse(Environment.GetEnvironmentVariable("VP_LMS_DOCKER_SMOKE_INSTALLATION_ID")!)
+        });
+
+    [ControlledDockerFact]
+    public async Task DiagnoseReviewedLauncherHandshake()
+    {
+        var settings = SmokeSettings();
+        var runner = new DockerRunner(settings, new TestLogger<DockerRunner>(output), new ProbeCli(output));
+        using var job = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using (var workspace = await runner.OpenAsync("print(input(), flush=True)", job.Token))
+        {
+            var result = await workspace.RunAsync("probe\n", 128, TimeSpan.FromSeconds(1), job.Token);
+            Assert.False(result.CleanupUnconfirmed);
+            Assert.Equal(PythonCaseStatus.Exited, result.Status);
+            Assert.Equal(0, result.ExitCode);
+            Assert.Equal("probe\n", result.Stdout);
+        }
+        Assert.False(runner.IsQuarantined);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(settings.Value.WorkspaceRoot,
+            $"vp-lms-python-{settings.Value.InstallationId:N}")));
+    }
+
+    // Test-only observer for one literal echo program. The runner owns container creation,
+    // inspection, removal and workspace cleanup exactly as in the acceptance test.
+    private sealed class ProbeCli(ITestOutputHelper output) : IDockerCli
+    {
+        private readonly DockerCli cli = new();
+
+        public Task<DockerReply> RunAsync(IReadOnlyList<string> arguments, CancellationToken ct) =>
+            cli.RunAsync(arguments, ct);
+
+        public async Task<PythonCaseResult> AttachAsync(string id, string input, TimeSpan programLimit,
+            int stdoutBytes, int stderrBytes, CancellationToken startup, CancellationToken job)
+        {
+            using var process = DockerCli.StartAttached(id);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(job, startup);
+            var overflow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ct = deadline.Token;
+            var stderr = DockerCli.DrainAsync(process.StandardError.BaseStream, Math.Min(2048, stderrBytes), true, overflow, ct);
+            Task<byte[]>? captured = null;
+            var exchange = ExchangeAsync();
+            try
+            {
+                await Task.WhenAny(exchange, overflow.Task).WaitAsync(ct);
+                if (overflow.Task.IsCompleted)
+                    throw new JudgeInfrastructureException("Controlled probe exceeded its capture limit.");
+                return await exchange;
+            }
+            finally
+            {
+                try
+                {
+                    using var inspect = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                    var state = await cli.RunAsync(["container", "inspect", "--format",
+                        "{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} engineError={{if .State.Error}}yes{{else}}no{{end}}", id], inspect.Token);
+                    output.WriteLine($"Engine state before cleanup ({state.ExitCode}) {state.Stdout.Trim()}");
+                }
+                finally
+                {
+                    deadline.Cancel();
+                    if (!process.HasExited)
+                        process.Kill(entireProcessTree: true);
+                    try { await Task.WhenAll(stderr, exchange, (Task?)captured ?? Task.CompletedTask); }
+                    catch { /* Preserve the original probe failure. */ }
+                    if (stderr.IsCompletedSuccessfully)
+                        output.WriteLine($"Controlled stderr {JsonSerializer.Serialize(Encoding.UTF8.GetString(await stderr))}");
+                }
+            }
+
+            async Task<PythonCaseResult> ExchangeAsync()
+            {
+                var stdout = process.StandardOutput.BaseStream;
+                await DockerCli.ExpectReadyAsync(stdout, ct);
+                output.WriteLine("Trusted readiness frame received. Starting echo exchange.");
+                deadline.CancelAfter(programLimit);
+                captured = DockerCli.DrainAsync(stdout, stdoutBytes, true, overflow, ct);
+                await DockerCli.WriteInputAsync(process.StandardInput.BaseStream, input, ct);
+                await Task.WhenAll(process.WaitForExitAsync(ct), captured, stderr);
+                output.WriteLine($"Attached CLI exited with {process.ExitCode}.");
+                return new PythonCaseResult(PythonCaseStatus.Exited, process.ExitCode, Encoding.UTF8.GetString(await captured));
+            }
+        }
     }
 
     private sealed class TestLogger<T>(ITestOutputHelper output) : ILogger<T>

@@ -57,6 +57,47 @@ public sealed class PythonJudgeTests
         Assert.True(overflow.Task.IsCompleted);
     }
 
+    // Capability fields from the isolated Ubuntu VM's Docker Engine 29.10.1 info response.
+    private const string UbuntuHost = """
+        {"OSType":"linux","CgroupVersion":"2",
+         "SecurityOptions":["name=apparmor,profile=default","name=seccomp,profile=builtin","name=cgroupns"],
+         "MemoryLimit":true,"SwapLimit":true,"PidsLimit":true,"CpuCfsQuota":true}
+        """;
+
+    [Fact]
+    public void UbuntuEngineMetadataPassesCompleteHostValidation() => DockerIsolation.VerifyHost(UbuntuHost);
+
+    [Theory]
+    [InlineData("OSType")]
+    [InlineData("CgroupVersion")]
+    [InlineData("SecurityOptions")]
+    [InlineData("MemoryLimit")]
+    [InlineData("SwapLimit")]
+    [InlineData("PidsLimit")]
+    [InlineData("CpuCfsQuota")]
+    public void MissingHostMetadataNamesTheRequiredField(string field)
+    {
+        var host = System.Text.Json.Nodes.JsonNode.Parse(UbuntuHost)!.AsObject();
+        Assert.True(host.Remove(field));
+        var error = Assert.Throws<JudgeInfrastructureException>(() => DockerIsolation.VerifyHost(host.ToJsonString()));
+        Assert.Contains(field, error.Message);
+    }
+
+    [Theory]
+    [InlineData("false")]
+    [InlineData("\"true\"")]
+    [InlineData("null")]
+    public void InvalidQuotaCannotBeOverriddenByAnAlternateSpelling(string value)
+    {
+        var host = System.Text.Json.Nodes.JsonNode.Parse(UbuntuHost)!.AsObject();
+        host["CpuCfsQuota"] = System.Text.Json.Nodes.JsonNode.Parse(value);
+        host["CPUCfsQuota"] = true;
+        Assert.Throws<JudgeInfrastructureException>(() => DockerIsolation.VerifyHost(host.ToJsonString()));
+        host["CpuCfsQuota"] = true;
+        host["CPUCfsQuota"] = System.Text.Json.Nodes.JsonNode.Parse(value);
+        Assert.Throws<JudgeInfrastructureException>(() => DockerIsolation.VerifyHost(host.ToJsonString()));
+    }
+
     [Fact]
     public void MissingAppArmorFailsHostPreflightEvenWithSeccompAndCgroups()
     {
@@ -93,14 +134,43 @@ public sealed class PythonJudgeTests
     [Theory]
     [InlineData("VP_LMS_PYTHON_FAIL_V1:apparmor\n", "Trusted launcher rejected isolation (apparmor).")]
     [InlineData("VP_LMS_PYTHON_FAIL_V1:probe-error\n", "Trusted launcher rejected isolation (probe-error).")]
-    [InlineData("VP_LMS_PYTHON_FAIL_V1:private-value\n", "The pinned Python launcher did not confirm its security checks.")]
-    [InlineData("private-value", "The pinned Python launcher did not confirm its security checks.")]
+    [InlineData("VP_LMS_PYTHON_FAIL_V1:private-value\n", "Unrecognized launcher frame.")]
+    [InlineData("private-value", "Docker attach stdout closed during the launcher frame.")]
     public async Task LauncherReportsOnlyAllowlistedFailureCodes(string frame, string expected)
     {
         using var stdout = new MemoryStream(Encoding.ASCII.GetBytes(frame));
         var error = await Assert.ThrowsAsync<JudgeInfrastructureException>(() =>
             DockerCli.ExpectReadyAsync(stdout, CancellationToken.None));
         Assert.Equal(expected, error.Message);
+    }
+
+    [Theory]
+    [InlineData("", "Docker attach stdout closed before the launcher frame.")]
+    [InlineData("VP_LMS_PYTHON_READY", "Docker attach stdout closed during the launcher frame.")]
+    [InlineData("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "Launcher frame exceeded its length limit.")]
+    public async Task ClosingAttachPipeRejectsIncompleteFrames(string prefix, string reason)
+    {
+        var pipe = new Pipe();
+        await using var stdout = pipe.Reader.AsStream();
+        var ready = DockerCli.ExpectReadyAsync(stdout, CancellationToken.None);
+        await pipe.Writer.WriteAsync(Encoding.ASCII.GetBytes(prefix));
+        await pipe.Writer.CompleteAsync();
+        Assert.Equal(reason, (await Assert.ThrowsAsync<JudgeInfrastructureException>(() => ready)).Message);
+    }
+
+    [Fact]
+    public async Task FragmentedAttachPipePreservesOutputAfterReadiness()
+    {
+        var pipe = new Pipe();
+        await using var stdout = pipe.Reader.AsStream();
+        var ready = DockerCli.ExpectReadyAsync(stdout, CancellationToken.None);
+        await pipe.Writer.WriteAsync("VP_LMS_"u8.ToArray());
+        Assert.False(ready.IsCompleted);
+        await pipe.Writer.WriteAsync("PYTHON_READY_V1\nOK"u8.ToArray());
+        await pipe.Writer.CompleteAsync();
+        await ready;
+        using var reader = new StreamReader(stdout);
+        Assert.Equal("OK", await reader.ReadToEndAsync());
     }
 
     [Fact]

@@ -32,26 +32,40 @@ internal static class DockerIsolation
     {
         using var doc = JsonDocument.Parse(json);
         var host = doc.RootElement;
-        var security = host.GetProperty("SecurityOptions").EnumerateArray().Select(option => option.GetString()).ToArray();
-        Need(host.GetProperty("OSType").GetString() == "linux" && host.GetProperty("CgroupVersion").GetString() == "2",
-            "Docker must report Linux and cgroup v2.");
-        Need(security.Any(option => option is "name=apparmor" or "name=apparmor,profile=default"),
-            "Docker did not advertise the default AppArmor profile.");
-        Need(security.Contains("name=seccomp,profile=builtin"), "Docker did not advertise built-in seccomp.");
-        Need(
-            host.GetProperty("MemoryLimit").GetBoolean() && host.GetProperty("SwapLimit").GetBoolean() &&
-            host.GetProperty("PidsLimit").GetBoolean() && host.GetProperty("CPUCfsQuota").GetBoolean(),
-            "Docker did not advertise all required cgroup limits.");
+        Need(Required(host, "OSType", JsonValueKind.String).GetString() == "linux", "Docker OSType must be linux.");
+        Need(Required(host, "CgroupVersion", JsonValueKind.String).GetString() == "2", "Docker CgroupVersion must be 2.");
+        var security = Required(host, "SecurityOptions", JsonValueKind.Array).EnumerateArray().ToArray();
+        Need(security.All(option => option.ValueKind == JsonValueKind.String), "Docker SecurityOptions must contain strings.");
+        Need(security.Any(option => option.GetString() is "name=apparmor" or "name=apparmor,profile=default"),
+            "Docker SecurityOptions must advertise the default AppArmor profile.");
+        Need(security.Any(option => option.GetString() == "name=seccomp,profile=builtin"),
+            "Docker SecurityOptions must advertise built-in seccomp.");
+        Required(host, "MemoryLimit", JsonValueKind.True);
+        Required(host, "SwapLimit", JsonValueKind.True);
+        Required(host, "PidsLimit", JsonValueKind.True);
+        // Accept either known spelling. If both are present, both must affirm enforcement.
+        if (host.TryGetProperty("CPUCfsQuota", out var legacyQuota))
+            Need(legacyQuota.ValueKind == JsonValueKind.True, "Docker CPUCfsQuota must be true.");
+        if (legacyQuota.ValueKind == JsonValueKind.Undefined || host.TryGetProperty("CpuCfsQuota", out _))
+            Required(host, "CpuCfsQuota", JsonValueKind.True);
+    }
+
+    private static JsonElement Required(JsonElement parent, string field, JsonValueKind kind)
+    {
+        if (parent.ValueKind != JsonValueKind.Object || !parent.TryGetProperty(field, out var value) || value.ValueKind != kind)
+            throw new JudgeInfrastructureException($"Docker metadata requires {field} ({kind}).");
+        return value;
     }
 
     internal static void VerifyImage(string json, string expectedId)
     {
         using var doc = JsonDocument.Parse(json);
         var image = doc.RootElement;
-        var config = image.GetProperty("Config");
-        Need(image.GetProperty("Id").GetString() == expectedId && image.GetProperty("Os").GetString() == "linux" &&
-            config.GetProperty("User").GetString() == User &&
-            config.GetProperty("Labels").GetProperty(RecipeLabel).GetString() == Recipe &&
+        var config = Required(image, "Config", JsonValueKind.Object);
+        Need(Required(image, "Id", JsonValueKind.String).GetString() == expectedId &&
+            Required(image, "Os", JsonValueKind.String).GetString() == "linux" &&
+            Required(config, "User", JsonValueKind.String).GetString() == User &&
+            Required(Required(config, "Labels", JsonValueKind.Object), RecipeLabel, JsonValueKind.String).GetString() == Recipe &&
             (!config.TryGetProperty("Volumes", out var volumes) || volumes.ValueKind == JsonValueKind.Null ||
                 (volumes.ValueKind == JsonValueKind.Object && !volumes.EnumerateObject().Any())),
             "The pinned image does not match the restricted Python recipe.");
