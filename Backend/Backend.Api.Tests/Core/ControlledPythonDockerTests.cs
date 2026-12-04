@@ -71,6 +71,62 @@ public sealed class ControlledPythonDockerTests(ITestOutputHelper output)
             $"vp-lms-python-{settings.Value.InstallationId:N}")));
     }
 
+    [ControlledDockerFact]
+    public async Task ChecksExactKernelMemoryBeforeReadiness()
+    {
+        var settings = SmokeSettings();
+        var cli = new MemoryProbeCli();
+        var runner = new DockerRunner(settings, new TestLogger<DockerRunner>(output), cli);
+        using var job = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        const string source = "print(open('/sys/fs/cgroup/memory.max').read().strip())";
+        await using (var workspace = await runner.OpenAsync(source, job.Token))
+        {
+            var matched = await workspace.RunAsync("", 64, TimeSpan.FromSeconds(1), job.Token);
+            Assert.Equal(PythonCaseStatus.Exited, matched.Status);
+            Assert.Equal(0, matched.ExitCode);
+            Assert.Equal("67108864\n", matched.Stdout);
+            Assert.False(matched.CleanupUnconfirmed);
+
+            cli.TightenBeforeStart = true;
+            var mismatch = await workspace.RunAsync("", 128, TimeSpan.FromSeconds(1), job.Token);
+            Assert.True(cli.RejectedBeforeReadiness);
+            Assert.Equal(PythonCaseStatus.InfrastructureError, mismatch.Status);
+            Assert.False(mismatch.CleanupUnconfirmed);
+        }
+        Assert.False(runner.IsQuarantined);
+    }
+
+    // Fault injection at the test-only Docker boundary, after normal inspection.
+    // Tighten both limits on this one owned container while keeping its 128 MiB argument.
+    private sealed class MemoryProbeCli : IDockerCli
+    {
+        private readonly DockerCli cli = new();
+        internal bool TightenBeforeStart { get; set; }
+        internal bool RejectedBeforeReadiness { get; private set; }
+
+        public Task<DockerReply> RunAsync(IReadOnlyList<string> arguments, CancellationToken ct) =>
+            cli.RunAsync(arguments, ct);
+
+        public async Task<PythonCaseResult> AttachAsync(string id, string input, TimeSpan programLimit,
+            int stdoutBytes, int stderrBytes, CancellationToken startup, CancellationToken job)
+        {
+            if (TightenBeforeStart)
+            {
+                var update = await cli.RunAsync(["update", "--memory", "64m", "--memory-swap", "64m", id], startup);
+                Assert.Equal(0, update.ExitCode);
+            }
+            try
+            {
+                return await cli.AttachAsync(id, input, programLimit, stdoutBytes, stderrBytes, startup, job);
+            }
+            catch (JudgeInfrastructureException error) when (error.Message == "Trusted launcher rejected isolation (memory-limit).")
+            {
+                RejectedBeforeReadiness = true;
+                throw;
+            }
+        }
+    }
+
     private static IOptions<JudgeOptions> SmokeSettings() =>
         Options.Create(new JudgeOptions
         {

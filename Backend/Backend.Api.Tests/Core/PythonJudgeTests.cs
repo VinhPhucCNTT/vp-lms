@@ -34,7 +34,7 @@ public sealed class PythonJudgeTests
             "/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777",
             "type=bind,source=/judge/private/main.py,target=/submission/main.py,readonly" })
             Assert.Contains(flag, arguments);
-        Assert.Equal(new[] { options.PythonImageId, "-I", "-B", "-u", "/usr/local/libexec/vp-lms-judge.py" }, arguments[^5..]);
+        Assert.Equal(new[] { options.PythonImageId, "-I", "-B", "-u", "/usr/local/libexec/vp-lms-judge.py", "134217728" }, arguments[^6..]);
         Assert.DoesNotContain("--tty", arguments);
         Assert.DoesNotContain("--privileged", arguments);
         Assert.Single(arguments, value => value == "--mount");
@@ -120,9 +120,11 @@ public sealed class PythonJudgeTests
         var id = HostOptions().PythonImageId;
         var document = $$$$"""
             {"Id":"{{{{id}}}}","Os":"linux","Config":{"User":"10001:10001","Volumes":null,
-            "Labels":{"org.vp-lms.python-judge.recipe":"restricted-python-v2"}}}
+            "Labels":{"org.vp-lms.python-judge.recipe":"restricted-python-v3"}}}
             """;
         DockerIsolation.VerifyImage(document, id);
+        Assert.Throws<JudgeInfrastructureException>(() =>
+            DockerIsolation.VerifyImage(document.Replace("restricted-python-v3", "restricted-python-v2"), id));
         Assert.Throws<JudgeInfrastructureException>(() => DockerIsolation.VerifyImage(document, "sha256:other"));
         Assert.Throws<JudgeInfrastructureException>(() => DockerIsolation.VerifyImage(document.Replace("10001:10001", "0"), id));
         DockerIsolation.VerifyImage(document.Replace("\"Volumes\":null,", ""), id);

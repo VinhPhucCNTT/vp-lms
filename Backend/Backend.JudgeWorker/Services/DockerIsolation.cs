@@ -9,12 +9,13 @@ internal static class DockerIsolation
     internal const string User = "10001:10001";
     internal const string Label = "org.vp-lms.python-judge.installation";
     internal const string RecipeLabel = "org.vp-lms.python-judge.recipe";
-    internal const string Recipe = "restricted-python-v2";
+    internal const string Recipe = "restricted-python-v3";
     internal const string Source = "/submission/main.py";
     internal const string Scratch = "rw,noexec,nosuid,nodev,size=16m,mode=1777";
     internal const string DockerProfile = "docker-default";
     internal const string Interpreter = "/usr/local/bin/python3";
-    private static readonly string[] InterpreterArguments = ["-I", "-B", "-u", "/usr/local/libexec/vp-lms-judge.py"];
+    private static string[] InterpreterArguments(int memoryMb) => ["-I", "-B", "-u", "/usr/local/libexec/vp-lms-judge.py",
+        (memoryMb * 1024L * 1024).ToString(System.Globalization.CultureInfo.InvariantCulture)];
 
     internal static string[] CreateArguments(JudgeOptions options, string name, string sourceFile, int memoryMb) =>
     [
@@ -25,7 +26,7 @@ internal static class DockerIsolation
         "--ipc=none", "--cgroupns=private", "--log-driver=none", "--no-healthcheck",
         "--tmpfs", $"/tmp:{Scratch}", "--workdir=/tmp",
         "--mount", $"type=bind,source={sourceFile},target={Source},readonly",
-        "--entrypoint", Interpreter, options.PythonImageId, ..InterpreterArguments
+        "--entrypoint", Interpreter, options.PythonImageId, ..InterpreterArguments(memoryMb)
     ];
 
     internal static void VerifyHost(string json)
@@ -87,7 +88,7 @@ internal static class DockerIsolation
             container.GetProperty("AppArmorProfile").GetString() == DockerProfile &&
             config.GetProperty("User").GetString() == User &&
             config.GetProperty("Entrypoint").EnumerateArray().Select(value => value.GetString()).SequenceEqual([Interpreter]) &&
-            config.GetProperty("Cmd").EnumerateArray().Select(value => value.GetString()).SequenceEqual(InterpreterArguments) &&
+            config.GetProperty("Cmd").EnumerateArray().Select(value => value.GetString()).SequenceEqual(InterpreterArguments(memoryMb)) &&
             config.GetProperty("Labels").GetProperty(Label).GetString() == options.InstallationId.ToString("N") &&
             config.GetProperty("OpenStdin").GetBoolean() && config.GetProperty("StdinOnce").GetBoolean() &&
             !config.GetProperty("Tty").GetBoolean() &&

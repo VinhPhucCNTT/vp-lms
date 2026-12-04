@@ -6,6 +6,17 @@ class IsolationFailure(Exception):
     pass
 
 
+def verify_memory(arguments, effective):
+    if len(arguments) != 1:
+        raise IsolationFailure("memory-limit")
+    expected = arguments[0]
+    if not (1 <= len(expected) <= 10 and expected.isascii() and expected.isdecimal()):
+        raise IsolationFailure("memory-limit")
+    size = int(expected)
+    if not (0 < size <= 1024**3 and size % (1024**2) == 0 and str(size) == expected == effective):
+        raise IsolationFailure("memory-limit")
+
+
 def check_isolation():
     if os.getuid() != 10001 or os.getgid() != 10001:
         raise IsolationFailure("identity")
@@ -34,24 +45,24 @@ def check_isolation():
             if limit.read().strip() != expected:
                 raise IsolationFailure("swap-limit" if field == "memory.swap.max" else "pid-limit")
     with open("/sys/fs/cgroup/memory.max", encoding="ascii") as limit:
-        if not 0 < int(limit.read()) <= 1024 * 1024 * 1024:
-            raise IsolationFailure("memory-limit")
+        verify_memory(sys.argv[1:], limit.read().rstrip("\n"))
     scratch = os.statvfs("/tmp")
     if scratch.f_blocks * scratch.f_frsize != 16 * 1024 * 1024:
         raise IsolationFailure("scratch-size")
 
 
-try:
-    check_isolation()
-except IsolationFailure as failure:
-    os.write(1, ("VP_LMS_PYTHON_FAIL_V1:" + str(failure) + "\n").encode("ascii"))
-    sys.exit(1)
-except (OSError, ValueError, KeyError):
-    os.write(1, b"VP_LMS_PYTHON_FAIL_V1:probe-error\n")
-    sys.exit(1)
-os.write(1, b"VP_LMS_PYTHON_READY_V1\n")
-os.execve(
-    "/usr/local/bin/python3",
-    ["/usr/local/bin/python3", "-I", "-B", "-u", "/submission/main.py"],
-    {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp", "LANG": "C.UTF-8", "TMPDIR": "/tmp"},
-)
+if __name__ == "__main__":
+    try:
+        check_isolation()
+    except IsolationFailure as failure:
+        os.write(1, ("VP_LMS_PYTHON_FAIL_V1:" + str(failure) + "\n").encode("ascii"))
+        sys.exit(1)
+    except (OSError, ValueError, KeyError):
+        os.write(1, b"VP_LMS_PYTHON_FAIL_V1:probe-error\n")
+        sys.exit(1)
+    os.write(1, b"VP_LMS_PYTHON_READY_V1\n")
+    os.execve(
+        "/usr/local/bin/python3",
+        ["/usr/local/bin/python3", "-I", "-B", "-u", "/submission/main.py"],
+        {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp", "LANG": "C.UTF-8", "TMPDIR": "/tmp"},
+    )

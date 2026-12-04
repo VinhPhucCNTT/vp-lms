@@ -194,6 +194,13 @@ The command exits without serving requests or running the development seeder. Th
 - Container inspection checks the requested memory and swap limits. Exact equality of the effective kernel memory limit remains unverified. Visible runtime failures expose generated summaries and eligible bounded stdout. Detailed Python exceptions and tracebacks remain private.
 - Acceptance covers reviewed programs on the isolated VM. Live API admission, RabbitMQ dispatch, consumer activation, and verification of a durable verdict through the API belong to Step 3. Unrestricted student execution remains disabled.
 
+## Milestone 8A.2 Step 3
+
+- Gate A implementation awaits operator verification on the isolated Ubuntu VM. Recipe v3 checks the exact expected byte count against cgroup v2 memory.max before readiness. The worker inspects the fixed launcher arguments and rejects the earlier recipe. The controlled suite covers 128 MiB, 64 MiB, and deliberate post-inspection tightening to 64 MiB with a 128 MiB expectation.
+- Local verification passed the backend solution Release build, 182 database-free .NET tests (37 focused Python judge tests), 175 guarded PostgreSQL integration tests, and three standalone Python memory-contract tests.
+- The loopback Development API seeded the explicitly confirmed disposable database vp_lms_judge_verify. The enrolled fixture student retrieved Add Two Numbers with a 128 MiB limit, one example, and one compiler profile. The verification API was stopped.
+- Live admission, publisher, hosted consumer, authenticated AMQP delivery and two-host persisted verdict verification remain pending. Public submission remains execution-disabled. Step 3 and overall 8A.2 await acceptance.
+
 ## Current known issues
 
 - The full frontend TypeScript check has unrelated errors in course workspace, activity, admin, assessment, shared UI, and legacy mock-data code; the Vite production build succeeds.
