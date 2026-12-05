@@ -34,9 +34,9 @@ public sealed class JudgeLifecyclePostgresTests(WorkspaceApiFactory api)
         var admitted = await fixture.AdmitAsync();
         var judge = new ClaimedJudge();
         var processor = new SubmissionProcessor(api.DbFactory, judge, Options.Create(new JudgeLifecycleLimits()));
-        Assert.False(await processor.ProcessAsync(new JudgeSubmissionMessage(admitted.SubmissionId, Guid.Empty), Ct));
-        Assert.True(await processor.ProcessAsync(new JudgeSubmissionMessage(admitted.SubmissionId, admitted.DispatchToken), Ct));
-        Assert.False(await processor.ProcessAsync(new JudgeSubmissionMessage(admitted.SubmissionId, admitted.DispatchToken), Ct));
+        Assert.Equal(ProcessingResult.Obsolete, await processor.ProcessAsync(new JudgeSubmissionMessage(admitted.SubmissionId, Guid.Empty), Ct));
+        Assert.Equal(ProcessingResult.Finalized, await processor.ProcessAsync(new JudgeSubmissionMessage(admitted.SubmissionId, admitted.DispatchToken), Ct));
+        Assert.Equal(ProcessingResult.Obsolete, await processor.ProcessAsync(new JudgeSubmissionMessage(admitted.SubmissionId, admitted.DispatchToken), Ct));
         Assert.Equal(1, judge.Calls);
         Assert.Equal(SubmissionStatus.SystemError, await fixture.StatusAsync(admitted));
         var rows = await fixture.ResultsAsync(admitted);

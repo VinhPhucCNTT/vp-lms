@@ -1,3 +1,5 @@
+using Backend.Api.Services.Judge;
+using Backend.Judge.Contracts;
 using System.Data;
 using Backend.Api.Core.Authorization;
 using Backend.Api.Core.Common;
@@ -11,16 +13,18 @@ using Sqids;
 
 namespace Backend.Api.Services.Submissions;
 
+public sealed record DispatchReceipt(string SubmissionId, string Status, bool PublicationFailed);
+
 public interface IProblemSubmissionService
 {
     Task<ProblemSubmissionResponse?> GetAsync(long? activityId, long submissionId, CancellationToken ct);
-    Task<Error> ValidateSubmitAsync(long activityId, long profileId, string? source, CancellationToken ct);
+    Task<Result<DispatchReceipt>> SubmitAsync(long activityId, long profileId, string? source, CancellationToken ct);
 }
 
 public sealed class ProblemSubmissionService(
     IDbContextFactory<AppDbContext> dbFactory,
     CurrentUserService currentUser,
-    SqidsEncoder<long> sqids) : IProblemSubmissionService
+    SqidsEncoder<long> sqids, IJudgePublisher? publisher = null) : IProblemSubmissionService
 {
     internal const string UnavailableCode = "judge.execution_unavailable";
     internal const string NotFoundCode = "judge.not_found";
@@ -68,13 +72,40 @@ public sealed class ProblemSubmissionService(
                 new HiddenProblemTestResultResponse(StudentJudgeResult.Outcome(test.Passed))).ToArray());
     }
 
-    public async Task<Error> ValidateSubmitAsync(long activityId, long profileId, string? source, CancellationToken ct)
+    public async Task<Result<DispatchReceipt>> SubmitAsync(long activityId, long profileId, string? source, CancellationToken ct)
     {
-        var (_, error) = await ValidateAdmissionAsync(activityId, profileId, source, ct);
-        return error ?? new Error(UnavailableCode, "Code judging is temporarily unavailable. No submission was created.");
+        if (publisher is null)
+        {
+            var (_, error) = await ValidateAdmissionAsync(activityId, profileId, source, ct);
+            return Result.Failure<DispatchReceipt>(error ?? new Error(UnavailableCode,
+                "Code judging is temporarily unavailable. No submission was created."));
+        }
+
+        var admission = await AdmitAsync(activityId, profileId, source, ct);
+        if (!admission.IsSuccess)
+            return Result.Failure<DispatchReceipt>(admission.Error!);
+
+        // Once admitted, finish dispatch bookkeeping even if the HTTP client disconnects.
+        var durable = admission.Value!;
+        var outcome = await publisher.PublishAsync(new JudgeSubmissionMessage(durable.SubmissionId, durable.DispatchToken));
+        using var recordDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        JudgePublicationState? state;
+        try
+        {
+            state = await new ProblemSubmissionLifecycle(dbFactory).RecordPublicationAsync(
+                durable.SubmissionId, durable.DispatchToken, outcome, recordDeadline.Token);
+        }
+        catch (Exception error) when (error is System.Data.Common.DbException { IsTransient: true }
+            or TimeoutException or OperationCanceledException)
+        {
+            // Admission committed; a lost database reply can hide a concurrent or committed transition.
+            // Preserve the lookup ID and let the authorized read reconcile the lease.
+            state = null;
+        }
+        return Result.Success(new DispatchReceipt(sqids.Encode(durable.SubmissionId),
+            state is null ? "Unknown" : StudentJudgeResult.Status(state.Status), state?.FailedWhileQueued == true));
     }
 
-    // The HTTP endpoint keeps using ValidateSubmitAsync until the new dispatch path is verified.
     internal async Task<Result<JudgeAdmission>> AdmitAsync(long activityId, long profileId, string? source, CancellationToken ct)
     {
         var (problemId, error) = await ValidateAdmissionAsync(activityId, profileId, source, ct);

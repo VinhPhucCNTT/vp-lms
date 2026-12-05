@@ -28,6 +28,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Backend.Judge.Contracts\Backend.Judge.Contracts.csproj" />
     <ProjectReference Include="..\Backend.Persistence\Backend.Persistence.csproj" />
   </ItemGroup>
 

@@ -20,7 +20,7 @@ Milestone 7D (True/False Participation) is implemented and manually accepted.
 
 Milestone 7 (Student Assessment Participation) is complete within the agreed MVP scope, including request-driven expiry. Instructor assessment functionality remains deferred.
 
-Milestone 8A.1 (Secure Coding Problem Foundation) is implemented and accepted. Enrolled students can read published problem details and retrieve their own existing submissions. Submission validation is in place, and valid requests return HTTP 503 without creating a submission or contacting RabbitMQ. The functional Python judge is the next checkpoint.
+Milestone 8A.1 (Secure Coding Problem Foundation) is accepted. Enrolled students can read published problem details and retrieve their own submissions. Milestone 8A.2 Steps 1 and 2 and Step 3 Gate A are internally accepted. Gate B is implemented for opt-in two-host verification. Ordinary development submission requests still return HTTP 503 after validation without creating a submission.
 
 ## Completed and verified
 
@@ -191,15 +191,17 @@ The command exits without serving requests or running the development seeder. Th
 - The corrected pinned image built successfully on native Docker Engine 29.10.1. Its non-root build check verified the root-owned launcher directory (0755), launcher file (0444), and readability. Image inspection confirmed UID/GID 10001:10001. Both tests used the rebuilt immutable image ID and the existing installation, workspace, and host lock.
 - Manual Linux verification passed both real Docker tests with one pass and zero failures or skips each. `DiagnoseReviewedLauncherHandshake` (687 ms) received readiness, echoed input, exited 0 with empty stderr, and reported no OOM or engine error. `RunsOnlyTheReviewedProgramUnderTheProductionIsolationChecks` (about four seconds) passed all eight case assertions. External inspection found no containers and only the private workspace root and its empty installation directory, with no source, temporary workspace, or reconciliation marker remaining.
 - Latest reported automation: 182 database-free tests passed, including 37 focused Python judge tests. The previous verified PostgreSQL baseline is 175 passing integration tests. The backend solution Release build passed. Frontend files were unchanged.
-- Container inspection checks the requested memory and swap limits. Exact equality of the effective kernel memory limit remains unverified. Visible runtime failures expose generated summaries and eligible bounded stdout. Detailed Python exceptions and tracebacks remain private.
+- Container inspection checks the requested memory and swap limits. Step 3 Gate A subsequently verified effective kernel memory equality. Visible runtime failures expose generated summaries and eligible bounded stdout. Detailed Python exceptions and tracebacks remain private.
 - Acceptance covers reviewed programs on the isolated VM. Live API admission, RabbitMQ dispatch, consumer activation, and verification of a durable verdict through the API belong to Step 3. Unrestricted student execution remains disabled.
 
 ## Milestone 8A.2 Step 3
 
-- Gate A implementation awaits operator verification on the isolated Ubuntu VM. Recipe v3 checks the exact expected byte count against cgroup v2 memory.max before readiness. The worker inspects the fixed launcher arguments and rejects the earlier recipe. The controlled suite covers 128 MiB, 64 MiB, and deliberate post-inspection tightening to 64 MiB with a 128 MiB expectation.
-- Local verification passed the backend solution Release build, 182 database-free .NET tests (37 focused Python judge tests), 175 guarded PostgreSQL integration tests, and three standalone Python memory-contract tests.
+- Gate A is internally accepted. The operator rebuilt restricted-python-v3 on Ubuntu, verified UID/GID 10001:10001, and repinned the image to `sha256:fd0c620fe03e642782b74bb700f84d7290a014207ba557893977bcd2c37a79c6`. All three real Docker tests passed with zero failures or skips. The handshake and eight-case tests passed. The exact-memory test verified 128 MiB and 64 MiB and rejected the deliberate mismatch before readiness. External inspection found zero installation-labelled containers and an empty installation workspace.
+- Gate B implements opt-in durable admission and bounded AMQP publication on the loopback API, and a consume-only worker with one delivery credit, guarded finalization, and failure-counting redelivery. Ordinary development keeps both paths disabled. No schema or frontend changes were required.
+- Automated verification passed the backend solution Release build, 198 database-free .NET tests (including 37 focused Python judge tests and 16 messaging tests), 179 guarded PostgreSQL integration tests, and three standalone Python launcher tests. API publication outcomes and settlement decisions were exercised using controlled substitutes.
 - The loopback Development API seeded the explicitly confirmed disposable database vp_lms_judge_verify. The enrolled fixture student retrieved Add Two Numbers with a 128 MiB limit, one example, and one compiler profile. The verification API was stopped.
-- Live admission, publisher, hosted consumer, authenticated AMQP delivery and two-host persisted verdict verification remain pending. Public submission remains execution-disabled. Step 3 and overall 8A.2 await acceptance.
+- On December 6 the operator confirmed PostgreSQL authentication from Ubuntu (172.31.107.174) as vp8_worker after correcting a stale Hyper-V firewall interface binding on Windows (172.31.96.1). These Default Switch addresses are dynamic. The operator-provisioned vhost and quorum queue await authenticated delivery verification with both application accounts.
+- Gate C still requires a real two-host submission, durable verdict retrieval, restricted worker writes, broker settlement and cleanup checks, and operator acceptance. See [the verification runbook](Backend/Backend.JudgeWorker/Docker/judge-python/GATE-C.md). Overall 8A.2 remains open.
 
 ## Current known issues
 
@@ -209,7 +211,7 @@ The command exits without serving requests or running the development seeder. Th
 - The backend test-project build reported vulnerability warnings for AutoMapper 16.1.1 (`NU1903`, `GHSA-6vhm-j9h7-f9gh` and `GHSA-gpwp-5797-mjff`). Dependency remediation is outstanding.
 - A process crash or ambiguous database commit may leave an orphaned physical assignment file. Unlinked assignment assets remain private.
 - The student sidebar lacks an Assignments link.
-- Public coding execution remains disabled and the API has no publisher. Keep older worker binaries stopped, particularly if old queue messages may exist. The seeded profile still has no live API-to-worker submission flow.
+- Coding execution is disabled by default. Keep older worker binaries stopped. The disposable verification network and its transport settings are limited to reviewed development workloads.
 - Legacy coding submissions project results against current live test cases. Compiler and problem management operations are intentionally unmapped.
 - The assessment countdown sometimes has poor text and icon contrast in its yellow warning state in dark mode. Browser-extension interference, including Dark Reader, is possible. The cause is unconfirmed and visual cleanup is deferred.
 - Assessment expiry is request-driven. An abandoned attempt may remain unfinalized until an authorized attempt request processes it. Attempt deadlines and point weights are fixed, while prompts, options, and grading keys still reference the current assessment question.

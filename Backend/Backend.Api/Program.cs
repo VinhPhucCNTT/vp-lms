@@ -1,3 +1,6 @@
+using Backend.Api.Services.Judge;
+using Backend.Judge.Contracts;
+using Npgsql;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Threading.RateLimiting;
@@ -54,6 +57,16 @@ builder.Services.AddAntiforgery(options => options.HeaderName = "X-CSRF-TOKEN");
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("judge-submit", context =>
+    {
+        var student = context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? context.User.FindFirstValue(JwtRegisteredClaimNames.Sub);
+        if (student is null || context.RequestServices.GetService<IJudgePublisher>() is null)
+            return RateLimitPartition.GetNoLimiter("");
+        return RateLimitPartition.GetFixedWindowLimiter(student, _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 6, Window = TimeSpan.FromMinutes(1), QueueLimit = 0
+        });
+    });
     options.AddPolicy(AssessmentPassword.RateLimitPolicy, context => RateLimitPartition.GetFixedWindowLimiter(
         context.User.FindFirstValue(JwtRegisteredClaimNames.Sub) ??
         context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "unknown",
@@ -176,6 +189,19 @@ builder.Services.AddScoped<IQuestionContentValidator, QuestionContentValidator>(
 
 builder.Services.AddScoped<ICourseAuthorization, CourseAuthorization>();
 // builder.Services.AddScoped<IAssessmentAuthorization, AssessmentAuthorization>();
+
+if (builder.Configuration.GetValue<bool>("JudgeIntegration:Enabled"))
+{
+    var database = new NpgsqlConnectionStringBuilder(builder.Configuration.GetConnectionString("DefaultConnection"));
+    var target = JudgeBrokerTarget.Validate(builder.Configuration["RabbitMq:BrokerUri"],
+        builder.Configuration["RabbitMq:QueueName"], database.Database, database.Username, worker: false);
+    var urls = builder.Configuration["urls"]?.Split(';');
+    if (urls is not { Length: > 0 } || urls.Any(url => !Uri.TryCreate(url, UriKind.Absolute, out var endpoint) ||
+        !endpoint.IsLoopback) || builder.Configuration.GetSection("Kestrel:Endpoints").GetChildren().Any())
+        throw new InvalidOperationException("Judge verification requires explicit loopback-only API URLs.");
+    builder.Services.AddSingleton(target);
+    builder.Services.AddSingleton<IJudgePublisher, JudgePublisher>();
+}
 
 var app = builder.Build();
 if (convertAssessmentPasswords)

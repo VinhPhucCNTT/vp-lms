@@ -61,6 +61,9 @@ public sealed class WorkspaceApiFactory : IAsyncLifetime
     internal SqidsEncoder<long> Sqids => host!.Services.GetRequiredService<SqidsEncoder<long>>();
     internal string Encode(long id) => Sqids.Encode(id);
 
+    internal WebApplicationFactory<Program> WithPublisher(Backend.Api.Services.Judge.IJudgePublisher publisher) =>
+        host!.WithWebHostBuilder(builder => builder.ConfigureServices(services => services.AddSingleton(publisher)));
+
     internal HttpClient CreateClient() => host!.CreateClient(new WebApplicationFactoryClientOptions
     {
         BaseAddress = new Uri("https://localhost"),

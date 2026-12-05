@@ -1,3 +1,7 @@
+using Backend.Api.Services.Judge;
+using Backend.Judge.Contracts;
+using Backend.Persistence.Judge;
+using System.Net.Http.Headers;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
@@ -214,6 +218,58 @@ public sealed class CodingProblemParticipationTests(WorkspaceApiFactory api)
         Assert.Equal(data.Submission.Id, Assert.Single(rows).Id);
     }
 
+    [Theory]
+    [InlineData(JudgePublicationOutcome.Confirmed, false, HttpStatusCode.Accepted, "Queued")]
+    [InlineData(JudgePublicationOutcome.Ambiguous, false, HttpStatusCode.Accepted, "Queued")]
+    [InlineData(JudgePublicationOutcome.Failed, false, HttpStatusCode.ServiceUnavailable, "SystemError")]
+    [InlineData(JudgePublicationOutcome.Failed, true, HttpStatusCode.Accepted, "Running")]
+    public async Task DurableSubmitReturnsOwnedLocationAndPersistedState(JudgePublicationOutcome outcome,
+        bool claimBeforeReply, HttpStatusCode expected, string status)
+    {
+        await using var data = await CreateFixtureAsync();
+        var publisher = new TestPublisher(async delivery =>
+        {
+            var lifecycle = new ProblemSubmissionLifecycle(api.DbFactory);
+            if (claimBeforeReply)
+                Assert.NotNull(await lifecycle.ClaimAsync(delivery.SubmissionId, delivery.DispatchToken, CancellationToken.None));
+            return outcome;
+        });
+        using var host = api.WithPublisher(publisher);
+        using var client = host.CreateClient();
+        using var login = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest(data.Workspace.Student.Email, WorkspaceData.Password));
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+            (await login.Content.ReadFromJsonAsync<LoginResponse>())!.Token);
+        var token = await TokenAsync(client);
+        var request = new ProblemSubmissionRequest(api.Encode(data.Trusted.Id), "print(1)");
+        using var response = await PostAsync(client, data.Submit, token, request);
+        Assert.Equal(expected, response.StatusCode);
+        var receipt = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(status, receipt.GetProperty("status").GetString());
+        if (expected == HttpStatusCode.ServiceUnavailable)
+            Assert.Equal("judge.dispatch_failed", receipt.GetProperty("code").GetString());
+        Assert.Equal(data.Submit + "/" + receipt.GetProperty("submissionId").GetString(), response.Headers.Location!.OriginalString);
+        var result = await client.GetFromJsonAsync<ProblemSubmissionResponse>(response.Headers.Location);
+        Assert.Equal(status, result!.Status);
+        Assert.Equal(request.SourceCode, result.SourceCode);
+        if (status == "Queued")
+        {
+            for (var i = 0; i < 5; i++)
+                await ExpectAsync(HttpStatusCode.Conflict, PostAsync(client, data.Submit, token, request), "judge.active_submission");
+            await ExpectAsync(HttpStatusCode.TooManyRequests, PostAsync(client, data.Submit, token, request));
+        }
+        Assert.Equal(1, publisher.Count);
+    }
+
+    private sealed class TestPublisher(Func<JudgeSubmissionMessage, Task<JudgePublicationOutcome>> publish) : IJudgePublisher
+    {
+        public int Count { get; private set; }
+        public Task<JudgePublicationOutcome> PublishAsync(JudgeSubmissionMessage message)
+        {
+            Count++;
+            return publish(message);
+        }
+    }
+
     private static async Task ExpectAsync(HttpStatusCode status, Task<HttpResponseMessage> pending, string? errorCode = null)
     {
         using var response = await pending;
@@ -352,8 +408,8 @@ public sealed class CodingProblemParticipationTests(WorkspaceApiFactory api)
             await using var db = await api.OpenDbAsync();
             if (Submission?.Id > 0)
             {
-                await db.ProblemTestResults.IgnoreQueryFilters().Where(row => row.SubmissionId == Submission.Id).ExecuteDeleteAsync();
-                await db.ProblemSubmissions.IgnoreQueryFilters().Where(row => row.Id == Submission.Id).ExecuteDeleteAsync();
+                await db.ProblemTestResults.IgnoreQueryFilters().Where(row => row.Submission.UserId == Workspace.Student.Id).ExecuteDeleteAsync();
+                await db.ProblemSubmissions.IgnoreQueryFilters().Where(row => row.UserId == Workspace.Student.Id).ExecuteDeleteAsync();
             }
             await Workspace.DisposeAsync();
             if (Compiler?.Id > 0)

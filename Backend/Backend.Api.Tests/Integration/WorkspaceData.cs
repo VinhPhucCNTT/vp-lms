@@ -9,7 +9,7 @@ namespace Backend.Api.Tests.Integration;
 internal sealed class WorkspaceData(WorkspaceApiFactory api) : IAsyncDisposable
 {
     internal const string LessonMarkdown = "# Lesson heading\n\nRead **this** first.";
-    private const string Password = "Workspace-test-login-only!";
+    internal const string Password = "Workspace-test-login-only!";
     private readonly string marker = $"workspace-it-{Guid.NewGuid():N}";
     private long[] userIds = [];
 
