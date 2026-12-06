@@ -1,16 +1,16 @@
 # Controlled two-host Python judge verification
 
-Use only the disposable database `vp_lms_judge_verify`, AMQP vhost `vp_lms_8a2`, and operator-provisioned durable quorum queue `judge.submissions`. This setup uses a restricted development network and disposable credentials. Both applications default to execution disabled. This procedure starts the opt-in worker first, then the loopback-only API. Keep other worker binaries stopped.
+Use only the disposable database `vp_lms_judge_verify`, AMQP vhost `vp_lms_8a2`, and operator-provisioned durable quorum queue `judge.submissions`. This setup uses a restricted development network and disposable credentials. Both applications default to execution disabled. For the successful path, start the opt-in worker first and then the loopback-only API. The lifecycle probes below deliberately vary the order. Keep other worker binaries stopped. Preserve prior verification rows, pending deliveries and reconciliation markers.
 
 ## Network and image
 
-The operator last verified Ubuntu at 172.31.107.174 and Windows at 172.31.96.1. A stale interface binding on the existing Windows firewall rule interrupted remote PostgreSQL authentication until the operator corrected it. Check the current binding with `Get-NetFirewallRule -DisplayName 'VP-LMS-Judge-VM-Inbound' | Get-NetFirewallInterfaceFilter`. Limit the existing rule to the Default Switch, the guest address, and TCP 5432/5672.
+Gate C observed Ubuntu at `172.24.206.203` and Windows at `172.24.192.1`. Default Switch addresses can change. Verify existing key-based access with `ssh -o BatchMode=yes vp-lms-worker hostname`, retaining normal host-key checking. Check the active firewall rule by internal name using `Get-NetFirewallRule -Name 'VP-LMS-Judge-VM-Inbound' -PolicyStore ActiveStore`. Inspect its interface, address and port filters. The rule should be scoped to the Default Switch, the current Windows and guest addresses, and TCP 5432 and 5672.
 
-On Windows check the current Default Switch IPv4 address with `Get-NetIPAddress -InterfaceAlias 'vEthernet (Default Switch)' -AddressFamily IPv4`. On Ubuntu run `ip -4 route get "$(ip -4 route show default | awk 'NR==1 {print $3}')"`. Compare gateway and source with the prepared firewall and PostgreSQL /32 rules. Use the operator's existing update procedure if they changed. Keep Docker on the Ubuntu Unix socket. No management ports or additional grants are needed for this setup.
+On Windows check the current Default Switch IPv4 address with `Get-NetIPAddress -InterfaceAlias 'vEthernet (Default Switch)' -AddressFamily IPv4`. On Ubuntu run `ip -4 route get "$(ip -4 route show default | awk 'NR==1 {print $3}')"`. Compare gateway and source with the firewall and PostgreSQL `/32` rules. Confirm TCP 5432 and 5672 are reachable and broker management and distribution ports are unavailable from Ubuntu. Use the operator's existing update procedure if addresses changed. Keep Docker on the Ubuntu Unix socket. Before starting, verify revision `6b23ff65e1b27561a39c3b5b7ac346afb8d8f503` on both hosts, inspect the queue and worker resources, and investigate any unexpected active rows, messages or consumers.
 
 ## Ubuntu worker
 
-Use the clean Gate B checkout and the same account and protected execution settings used for Gate A. No image rebuild is needed for Gate B. Run in Bash with tracing off.
+Use the clean Gate B checkout and the existing non-secret installation settings. The host lock binds the installation ID and workspace. Independent SSH sessions may need those settings supplied explicitly. Preserve the lock and its binding. Reuse the accepted image. Run in Bash with tracing off and read credentials only within the dedicated process environment.
 
 ```sh
 set +x
@@ -23,19 +23,28 @@ set +x
   test -f /run/lock/vp-lms-python-judge/host.lock
   host_ip=$(ip -4 route show default | awk 'NR==1 {print $3}')
   ip -4 route get "$host_ip"
-  export ConnectionStrings__DefaultConnection="Host=$host_ip;Port=5432;Database=vp_lms_judge_verify;Username=vp8_worker;Timeout=5"
-  # Use the existing protected passfile, or enter the worker DB password in this subshell.
-  if [ ! -r "${PGPASSFILE:-$HOME/.pgpass}" ]; then
-    read -rs -p 'PostgreSQL worker password: ' PGPASSWORD
-    echo
-    export PGPASSWORD
-  fi
+  export PGPASSFILE="${PGPASSFILE:-$HOME/.pgpass}"
+  test "$(stat -c '%a:%u' "$PGPASSFILE")" = "600:$(id -u)"
+  export ConnectionStrings__DefaultConnection="Host=$host_ip;Port=5432;Database=vp_lms_judge_verify;Username=vp8_worker;Timeout=5;Passfile=$PGPASSFILE"
   psql -X -w -h "$host_ip" -U vp8_worker -d vp_lms_judge_verify -Atc 'select current_database(),current_user,inet_client_addr()'
-  encoded=$(python3 -c 'import getpass,urllib.parse; print(urllib.parse.quote(getpass.getpass("RabbitMQ worker password: "),safe=""))')
-  export RabbitMq__BrokerUri="amqp://vp8_worker:$encoded@$host_ip:5672/vp_lms_8a2"
-  unset encoded
+  test "$(stat -c '%a:%u' "$HOME/.config/vp-lms-gate-c")" = "700:$(id -u)"
+  test "$(stat -c '%a:%u' "$HOME/.config/vp-lms-gate-c/rabbitmq-worker.password")" = "600:$(id -u)"
   export RabbitMq__QueueName=judge.submissions RabbitMq__PrefetchCount=1 JudgeIntegration__Enabled=true
-  dotnet run --project Backend/Backend.JudgeWorker -c Release --no-launch-profile
+  export RabbitMq__BrokerUri
+  RabbitMq__BrokerUri=$(python3 - "$host_ip" <<'PY'
+from pathlib import Path
+from sys import argv
+from urllib.parse import quote, urlunsplit
+
+password = Path.home().joinpath('.config/vp-lms-gate-c/rabbitmq-worker.password').read_text().rstrip('\r\n')
+if not password:
+    raise SystemExit('Worker broker credential is empty')
+authority = f'vp8_worker:{quote(password, safe="")}@{argv[1]}:5672'
+print(urlunsplit(('amqp', authority, '/vp_lms_8a2', '', '')))
+PY
+  )
+  cd Backend/Backend.JudgeWorker
+  exec dotnet bin/Release/net10.0/Backend.JudgeWorker.dll
 )
 ```
 
@@ -43,21 +52,26 @@ Check the worker's safe attached-vhost/queue message. On Windows, verify one con
 
 ## Windows API
 
-Use a dedicated PowerShell 7 terminal. The owner connection uses the operator's existing PostgreSQL passfile. The Development seeder runs against the explicit disposable target. Use the prepared RabbitMQ password locally.
+Use a dedicated PowerShell 7 terminal. Both launch examples assume the verified checkout already has Release binaries. The owner connection uses the existing PostgreSQL passfile. The Development seeder runs against the explicit disposable target. Import the broker credential under the Windows account that created the DPAPI-protected file.
 
 ```powershell
-Set-Location D:\vp-lms
+Set-PSDebug -Off
+Set-Location D:\vp-lms\Backend\Backend.Api
 $env:ConnectionStrings__DefaultConnection = 'Host=127.0.0.1;Port=5432;Database=vp_lms_judge_verify;Username=vp8_owner;Timeout=5'
 psql -X -w -h 127.0.0.1 -U vp8_owner -d vp_lms_judge_verify -Atc 'select current_database(),current_user'
 if ($LASTEXITCODE) { throw 'Verification database unavailable' }
-$encoded = [uri]::EscapeDataString((Read-Host 'RabbitMQ API password' -MaskInput))
-$env:RabbitMq__BrokerUri = "amqp://vp8_api:${encoded}@127.0.0.1:5672/vp_lms_8a2"
-Remove-Variable encoded
+$credential = Import-Clixml (Join-Path $env:LOCALAPPDATA 'vp-lms-gate-c/rabbitmq-api.xml')
+if ($credential -isnot [pscredential] -or $credential.UserName -cne 'vp8_api' -or $credential.Password.Length -eq 0) { throw 'Unexpected API broker credential' }
+$broker = [UriBuilder]::new('amqp', '127.0.0.1', 5672, 'vp_lms_8a2')
+$broker.UserName = $credential.UserName
+$broker.Password = [uri]::EscapeDataString($credential.GetNetworkCredential().Password)
+$env:RabbitMq__BrokerUri = $broker.Uri.AbsoluteUri
+Remove-Variable broker,credential
 $env:RabbitMq__QueueName = 'judge.submissions'
 $env:JudgeIntegration__Enabled = 'true'
 $env:ASPNETCORE_ENVIRONMENT = $env:DOTNET_ENVIRONMENT = 'Development'
 try {
-    dotnet run --project Backend/Backend.Api -c Release --no-launch-profile -- --urls http://127.0.0.1:51839
+    dotnet bin/Release/net10.0/Backend.Api.dll --urls http://127.0.0.1:51839
 } finally {
     Remove-Item Env:RabbitMq__BrokerUri,Env:JudgeIntegration__Enabled
 }
@@ -69,21 +83,35 @@ In a second Windows PowerShell 7 terminal, use the existing enrolled fixture stu
 
 ```powershell
 $base = 'http://127.0.0.1:51839'
-$login = @{email='dev.student@vp-lms.local'; password=(Read-Host 'Seeded student password' -MaskInput)}
+Set-PSDebug -Off
+$student = Import-Clixml (Join-Path $env:LOCALAPPDATA 'vp-lms-gate-c/student.xml')
+if ($student -isnot [pscredential] -or $student.UserName -cne 'dev.student@vp-lms.local' -or $student.Password.Length -eq 0) { throw 'Unexpected student credential' }
+$login = @{email=$student.UserName; password=$student.GetNetworkCredential().Password}
 $auth = Invoke-RestMethod "$base/api/auth/login" -Method Post -ContentType application/json -Body ($login | ConvertTo-Json)
-Remove-Variable login
+Remove-Variable login,student
 $headers = @{Authorization="Bearer $($auth.token)"}
 $csrf = Invoke-RestMethod "$base/api/antiforgery/token" -Headers $headers -SessionVariable cookies
 $headers['X-CSRF-TOKEN'] = $csrf.token
 $detail = Invoke-RestMethod "$base/api/coding-problems/PKH3z" -Headers $headers
 if ($detail.title -ne 'Add Two Numbers' -or $detail.compilerProfiles.Count -ne 1) { throw 'Unexpected fixture' }
 $body = @{profileId=$detail.compilerProfiles[0].id; sourceCode='import sys; print(sum(map(int, sys.stdin.read().split())))'} | ConvertTo-Json
-$accepted = Invoke-WebRequest "$base/api/coding-submissions/$($detail.activityId)" -Method Post -ContentType application/json -Body $body -Headers $headers -WebSession $cookies
+$accepted = Invoke-WebRequest "$base/api/coding-submissions/$($detail.activityId)" -Method Post -ContentType application/json -Body $body -Headers $headers -WebSession $cookies -MaximumRedirection 0 -TimeoutSec 15
 if ($accepted.StatusCode -ne 202) { throw 'No accepted receipt' }
-$location = $accepted.Headers.Location | Select-Object -First 1
+$receipt = $accepted.Content | ConvertFrom-Json
+$location = [string]($accepted.Headers.Location | Select-Object -First 1)
+if (-not $location -or -not $receipt.submissionId) { throw 'Missing durable receipt' }
+$target = [Uri]::new([uri]$base, $location)
+$segments = @($target.AbsolutePath.TrimStart('/').Split('/') | ForEach-Object { [uri]::UnescapeDataString($_) })
+$expected = @('api', 'coding-submissions', $detail.activityId, $receipt.submissionId)
+if ($target.Scheme -cne 'http' -or $target.Host -cne '127.0.0.1' -or $target.Port -ne 51839 -or
+    $target.UserInfo -or $target.Query -or $target.Fragment -or $segments.Count -ne $expected.Count) { throw 'Unexpected Location target' }
+for ($index = 0; $index -lt $expected.Count; $index++) {
+    if ($segments[$index] -cne $expected[$index]) { throw 'Unexpected Location route' }
+}
+[pscustomobject]@{ Http = $accepted.StatusCode; SubmissionId = $receipt.submissionId; Status = $receipt.status; Location = $location }
 $until = [DateTime]::UtcNow.AddMinutes(3)
 do {
-    $result = Invoke-RestMethod "$base$location" -Headers $headers
+    $result = Invoke-RestMethod -Uri $target -Headers $headers -MaximumRedirection 0 -TimeoutSec 8
     $result.status
     if ($result.status -notin 'Running','Queued') { break }
     Start-Sleep -Seconds 1
@@ -92,22 +120,29 @@ if ($result.status -ne 'Accepted') { throw 'Expected a persisted Accepted verdic
 $result | Select-Object id,status,visibleResults,hiddenResults
 ```
 
-Save the relative Location. After restarting both processes, authenticate again and GET the same Location. The original ID, terminal verdict, and captured outcomes must survive restart.
+Save the original Location header and the opaque submission ID as returned. After restarting both processes, authenticate again, apply the same target validation, and GET that Location. The original ID, terminal verdict, and captured outcomes must survive restart.
 
 ## Acceptance checks
 
 - Repeat the POST and poll with reviewed programs sequentially. Use `print(0)` for wrong output, `raise ValueError("controlled")` for runtime failure, `import time; time.sleep(3)` for per-case timeout, and `print("x"*32769)` for overflow. The public result is Failed, with bounded visible diagnostics and hidden outcomes only. Observe the six-request fixed window and await terminal results between submissions.
 - For hidden-only failure, use a reviewed program that calculates the sum for nonnegative inputs and raises an exception with a known test marker for negative inputs. Expect a visible pass, public Failed, and a hidden Failed outcome with no subtype or diagnostic. Verify the marker is absent from result columns and ordinary API/worker logs. Source text is stored intentionally.
-- A worker stopped before POST leaves confirmed submissions Queued. Verify an immediate second submission conflicts. Restart within the 120-second queue lease to process it, or after expiry GET the original Location to observe SystemError. An abrupt worker loss after claim must not reopen Running on redelivery. After its 45-second lease, authorized reads can recover it. Check image/workspace reconciliation before further work. Graceful cancellation may already have committed SystemError.
-- Use the existing deterministic tests for lost confirmation, concurrent admission across problems, failure/claim races, whole-job exhaustion with Unevaluated cases, late finalization and cleanup quarantine. Record these separately from real observations. Verify broker retry accounting in a separately controlled pre-claim transient-failure run by observing failed delivery counts and the queue's limit-three policy. An empty queue alone does not demonstrate bounded retry.
+- With the worker stopped and a fresh API rate window, send one reviewed valid submission and verify HTTP 202 Queued. Send a second valid request and verify 409 `judge.active_submission`. Four authenticated blank-source requests should receive 400 and the seventh request should receive 429. Verify one durable row and start the worker before the actual 120-second lease expires. Use a separate submission for expiry. Keep its worker stopped, check the deadline using the database clock, then GET the original Location to trigger SystemError. Start the worker and verify that the obsolete delivery clears without captured results or a row change.
+- For abrupt loss, use a bounded reviewed program and interrupt only the identified worker after verifying a committed Running claim. Graceful cancellation can finalize SystemError independently. Check broker requeue and preserve installation-owned resources and markers for startup reconciliation. After the original 45-second Running deadline, GET the saved Location to recover SystemError. Compare captured outcomes and row versions around recovery and redelivery.
+- For terminal replay, publish one copy of an existing terminal submission's ID and dispatch token with the verification publish-only identity and the current message contract. Keep the dispatch token private. Compare verdict, captured rows, row versions, and installation-labelled Docker events before and after consumer settlement.
+- For broker retry accounting, isolate a transient pre-claim fault to the worker process. Gate C routed its PostgreSQL connection to an unused Ubuntu loopback port and observed AMQP metadata through a temporary loopback relay. Retain only delivery-count annotations and dispositions. Verify the initial transfer, counts 1, 2 and 3, and `Modified` with `delivery-failed=true` on each transfer. Confirm the exhausted message is gone, the row has no claimed cases, and its original Location recovers it after the actual Queued deadline. Restore the healthy configuration between probes. An empty queue alone does not demonstrate bounded retry.
+- For definite publication failure, point only the temporary verification API process at an unused Windows loopback AMQP port that refuses connections. Verify durable HTTP 503 `judge.dispatch_failed`, original Location, SystemError, and release of the active slot. Restore the healthy API broker configuration. Leave shared services and permissions in place.
+- Use the existing deterministic tests for ambiguous confirmation, concurrent admission across problems, failure/claim races, whole-job exhaustion with Unevaluated cases, late finalization and cleanup quarantine. Record these separately from live observations. The lost database bookkeeping reply and its `Unknown` receipt fallback have source-review evidence.
 - A missing image at startup must stop the worker during preflight. Preserve the verified image; a deliberately absent immutable ID in a temporary worker environment suffices. Restore the accepted ID for subsequent runs.
-- Stop the verification processes after testing. Confirm independently on Windows with the commands below. Check the installation-filtered Docker inventory and the installation directory on Ubuntu. Preserve any unresolved cleanup markers for inspection.
+- Stop only the verification processes and any temporary relay after testing. Confirm independently on Windows with the commands below and check that port 51839 has no listener. Check the installation-filtered Docker inventory and the installation directory on Ubuntu. Preserve verification records and unresolved cleanup markers.
 
 ```powershell
 rabbitmqctl.bat list_queues -p vp_lms_8a2 name type messages_ready messages_unacknowledged consumers
 rabbitmqctl.bat list_policies -p vp_lms_8a2
 psql -X -w -h 127.0.0.1 -U vp8_owner -d vp_lms_judge_verify -c 'select status,count(*) from problem_submissions group by status'
-psql -X -w -h 127.0.0.1 -U vp8_owner -d vp_lms_judge_verify -c 'select count(*) as hidden_diagnostic_rows from problem_test_results where captured_visible=false and (has_student_diagnostics or runtime_output is not null or runtime_error is not null)'
+psql -X -w -h 127.0.0.1 -U vp8_owner -d vp_lms_judge_verify -c "select count(*) as active from problem_submissions where status in ('Queued','Running')"
+psql -X -w -h 127.0.0.1 -U vp8_owner -d vp_lms_judge_verify -c 'select count(*) filter (where captured_order is not null) as captured, count(*) filter (where captured_visible=false and (has_student_diagnostics or runtime_output is not null or runtime_error is not null or execution_time_ms is not null or memory_used_kb is not null)) as hidden_diagnostic_rows from problem_test_results'
+psql -X -w -h 127.0.0.1 -U vp8_owner -d vp_lms_judge_verify -c 'select count(*) as other_sessions from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid()'
+Get-NetTCPConnection -LocalPort 51839 -State Listen -ErrorAction SilentlyContinue
 ```
 
 ```sh
