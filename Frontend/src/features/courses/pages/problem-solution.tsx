@@ -1,255 +1,152 @@
-import * as React from "react";
-import { useParams, Link } from "react-router-dom";
-import { PlayIcon, SendIcon, RotateCcwIcon, ClockIcon, MemoryStickIcon, CheckCircleIcon, XCircleIcon, AlertCircleIcon, ChevronLeftIcon } from "lucide-react";
-import Editor from "@monaco-editor/react";
-import { Button } from "@/components/ui/button";
+import { lazy, Suspense, useState, type ReactNode } from "react";
+import { Link, useLocation, useParams } from "react-router-dom";
+import { ChevronLeftIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent } from "@/components/ui/card";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Separator } from "@/components/ui/separator";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { LoadingState, ErrorState } from "@/shared/components/api-states";
+import type { AssessmentReturn } from "@/features/assessments/assessment-navigation";
+import { useAuth } from "@/features/auth/auth-context";
+import { judgeApi, type StudentCodingProblem } from "@/features/courses/api/judge-api";
+import { ApiError } from "@/lib/api-client";
 import { useApi } from "@/lib/use-api";
-import { judgeApi } from "@/features/courses/api/judge-api";
-import { cn } from "@/lib/utils";
-import type { JudgeLanguage, Submission, SubmissionVerdict } from "@/types";
+import { EmptyState, ErrorState, LoadingState } from "@/shared/components/api-states";
+import { MarkdownContent } from "@/shared/components/markdown-content";
 
-const verdictColors: Record<SubmissionVerdict, string> = {
-  accepted: "bg-success text-success-foreground",
-  "wrong-answer": "bg-destructive text-destructive-foreground",
-  "time-limit-exceeded": "bg-warning text-warning-foreground",
-  "memory-limit-exceeded": "bg-warning text-warning-foreground",
-  "runtime-error": "bg-destructive text-destructive-foreground",
-  "compilation-error": "bg-destructive text-destructive-foreground",
-  pending: "bg-muted text-muted-foreground",
-};
-
-const verdictIcons: Record<SubmissionVerdict, React.ReactNode> = {
-  accepted: <CheckCircleIcon className="size-4" />,
-  "wrong-answer": <XCircleIcon className="size-4" />,
-  "time-limit-exceeded": <ClockIcon className="size-4" />,
-  "memory-limit-exceeded": <MemoryStickIcon className="size-4" />,
-  "runtime-error": <AlertCircleIcon className="size-4" />,
-  "compilation-error": <AlertCircleIcon className="size-4" />,
-  pending: <div className="size-4 rounded-full border-2 border-muted-foreground border-t-transparent animate-spin" />,
-};
-
-const languageOptions: { value: JudgeLanguage; label: string }[] = [
-  { value: "python", label: "Python 3" },
-  { value: "javascript", label: "JavaScript" },
-  { value: "cpp", label: "C++ 17" },
-  { value: "java", label: "Java 17" },
-];
-
-interface RunResult {
-  verdict: SubmissionVerdict;
-  testResults: { testCaseId: string; verdict: string; executionTime: number; memoryUsed: number }[];
-}
+const CodingEditor = lazy(() => import("@/features/courses/components/coding-editor"));
 
 export function ProblemSolution() {
-  const { problemId, courseId } = useParams<{ problemId: string; courseId: string }>();
-  const { data: problem, loading, error, reload } = useApi(
-    () => judgeApi.getProblem(problemId!),
-    [problemId],
-  );
-  const { data: problemSubmissions } = useApi<Submission[]>(
-    () => judgeApi.getSubmissions(problemId!),
-    [problemId],
-  );
-
-  const [language, setLanguage] = React.useState<JudgeLanguage>("python");
-  const [code, setCode] = React.useState("");
-  const [isRunning, setIsRunning] = React.useState(false);
-  const [activeTab, setActiveTab] = React.useState("description");
-  const [results, setResults] = React.useState<RunResult | null>(null);
-  const [runError, setRunError] = React.useState<string | null>(null);
-
-  React.useEffect(() => {
-    if (problem) {
-      const starter = problem.starterCode[language] ?? "";
-      setCode(starter);
-    }
-  }, [language, problem]);
-
-  const handleRun = async () => {
-    if (!problem) return;
-    setIsRunning(true);
-    setResults(null);
-    setRunError(null);
-    try {
-      const res = await judgeApi.runCode(problem.id, language, code);
-      setResults({
-        verdict: res.verdict as SubmissionVerdict,
-        testResults: res.testResults ?? [],
-      });
-    } catch (err: unknown) {
-      setRunError(err instanceof Error ? err.message : "Failed to run code.");
-    } finally {
-      setIsRunning(false);
-    }
-  };
-
-  const handleSubmit = async () => {
-    if (!problem) return;
-    setIsRunning(true);
-    setResults(null);
-    setRunError(null);
-    try {
-      const res = await judgeApi.submitCode(problem.id, language, code);
-      setResults({
-        verdict: res.verdict,
-        testResults: res.testResults ?? [],
-      });
-    } catch (err: unknown) {
-      setRunError(err instanceof Error ? err.message : "Failed to submit code.");
-    } finally {
-      setIsRunning(false);
-    }
-  };
-
-  const handleReset = () => {
-    if (problem) setCode(problem.starterCode[language] ?? "");
-    setResults(null);
-    setRunError(null);
-  };
-
-  if (loading) return <LoadingState label="Loading problem..." />;
-  if (error) return <ErrorState message={error} onRetry={reload} />;
-  if (!problem) return <ErrorState message="Problem not found." onRetry={reload} />;
+  const { courseId, activityId } = useParams<{ courseId: string; activityId: string }>();
+  const { state } = useLocation();
+  const { user } = useAuth();
+  const origin = (state as { assessmentReturn?: AssessmentReturn } | null)?.assessmentReturn;
+  // CourseWorkspace already reads this history state to restore the activity list.
+  const hasOrigin = origin?.courseId === courseId && !!origin?.module?.id &&
+    Number.isInteger(origin.modulePage) && origin.modulePage > 0 &&
+    Number.isInteger(origin.activityPage) && origin.activityPage > 0;
+  const backTo = courseId ? `/student/courses/${encodeURIComponent(courseId)}` : "/student/courses";
 
   return (
-    <div className="h-[calc(100vh-4rem)] flex flex-col">
-      <div className="border-b bg-card px-4 py-2">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <Link to={`/student/courses/${courseId}/problems`} className="text-muted-foreground hover:text-foreground"><ChevronLeftIcon className="size-5" /></Link>
-            <h1 className="text-lg font-bold">{problem.title}</h1>
-            <Badge className={cn(problem.difficulty === "easy" && "bg-success text-success-foreground", problem.difficulty === "medium" && "bg-warning text-warning-foreground", problem.difficulty === "hard" && "bg-destructive text-destructive-foreground")}>{problem.difficulty}</Badge>
+    <div className="flex min-w-0 flex-col gap-3">
+      <Link
+        to={backTo}
+        state={hasOrigin ? { assessmentReturn: origin } : undefined}
+        className="inline-flex w-fit items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+      >
+        <ChevronLeftIcon className="size-4" />
+        {hasOrigin ? "Back to activities" : courseId ? "Back to course" : "Back to My Courses"}
+      </Link>
+      {user && courseId && activityId ? (
+        <ProblemDetail key={JSON.stringify([user.id, courseId, activityId])} courseId={courseId} activityId={activityId} />
+      ) : (
+        <EmptyState message="Coding problem content is unavailable." />
+      )}
+    </div>
+  );
+}
+
+function ProblemDetail({ courseId, activityId }: { courseId: string; activityId: string }) {
+  // The route and account key resets the editor and discards stale detail responses.
+  const { data, loading, error, reload } = useApi(async () => {
+    try {
+      const problem = await judgeApi.getProblem(activityId);
+      return problem?.activityId === activityId && problem.courseId === courseId ? problem : null;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
+  });
+
+  if (loading) return <LoadingState label="Loading coding problem..." />;
+  if (error) return <ErrorState message={error} onRetry={reload} />;
+  if (!data) return <EmptyState message="Coding problem content is unavailable." />;
+
+  return <CodingWorkspace problem={data} />;
+}
+
+function CodingWorkspace({ problem }: { problem: StudentCodingProblem }) {
+  const [code, setCode] = useState("");
+  const [selectedProfileId, setSelectedProfileId] = useState("");
+  const profiles = problem.compilerProfiles.filter((profile) => profile.language === "Python");
+  const profileId = profiles.length === 1 ? profiles[0].id : selectedProfileId;
+
+  return (
+    <section className="flex min-w-0 flex-col rounded-lg border lg:h-[calc(100vh-9rem)] lg:min-h-[30rem]">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b bg-card px-4 py-3">
+        <h1 className="text-lg font-bold">{problem.title}</h1>
+        <Badge variant="secondary">{problem.difficulty}</Badge>
+        <span className="text-sm text-muted-foreground">Time limit {problem.timeLimitMs} ms</span>
+        <span className="text-sm text-muted-foreground">Memory limit {problem.memoryLimitMb} MiB</span>
+      </div>
+
+      <div className="grid min-h-0 flex-1 lg:grid-cols-2">
+        <ScrollArea className="min-w-0 border-b lg:border-b-0 lg:border-r">
+          <div className="space-y-5 p-4">
+            <section className="space-y-2">
+              <h2 className="font-semibold">Problem statement</h2>
+              {problem.problemStatementMarkdown?.trim() ? (
+                <MarkdownContent markdown={problem.problemStatementMarkdown} />
+              ) : (
+                <p className="text-sm text-muted-foreground">No problem statement is available.</p>
+              )}
+            </section>
+            {problem.constraintsMarkdown?.trim() && (
+              <section className="space-y-2">
+                <h2 className="font-semibold">Constraints</h2>
+                <MarkdownContent markdown={problem.constraintsMarkdown} />
+              </section>
+            )}
+            <section className="space-y-2">
+              <h2 className="font-semibold">Examples</h2>
+              {problem.examples.length === 0 && (
+                <p className="text-sm text-muted-foreground">No visible examples are available.</p>
+              )}
+              {problem.examples.map((example) => (
+                <div key={example.id} className="space-y-3 rounded-lg bg-muted p-4">
+                  <ExampleValue label="Input">{example.input}</ExampleValue>
+                  <ExampleValue label="Expected output">{example.expectedOutput}</ExampleValue>
+                </div>
+              ))}
+            </section>
           </div>
-          <div className="flex items-center gap-2">
-            <Button variant="outline" onClick={handleReset} disabled={isRunning}><RotateCcwIcon className="size-4 mr-2" />Reset</Button>
-            <Button variant="secondary" onClick={handleRun} disabled={isRunning}><PlayIcon className="size-4 mr-2" />Run</Button>
-            <Button onClick={handleSubmit} disabled={isRunning}><SendIcon className="size-4 mr-2" />Submit</Button>
+        </ScrollArea>
+
+        <div className="flex h-96 min-w-0 flex-col lg:h-auto lg:min-h-0">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b px-4 py-2">
+            {profiles.length > 0 ? (
+              <>
+                <label htmlFor="coding-compiler-profile" className="text-sm font-medium">Compiler profile</label>
+                <Select value={profileId} onValueChange={setSelectedProfileId}>
+                  <SelectTrigger id="coding-compiler-profile" className="min-w-40">
+                    <SelectValue placeholder="Select a Python profile" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {profiles.map((profile) => (
+                      <SelectItem key={profile.id} value={profile.id}>{profile.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-sm text-muted-foreground">Code submission is unavailable.</p>
+              </>
+            ) : (
+              <p className="text-sm text-muted-foreground">Submission is unavailable because this problem has no eligible Python compiler profile.</p>
+            )}
+          </div>
+          <div className="min-h-0 flex-1">
+            <Suspense fallback={<LoadingState label="Loading Python editor..." />}>
+              <CodingEditor value={code} onChange={setCode} />
+            </Suspense>
           </div>
         </div>
       </div>
+    </section>
+  );
+}
 
-      <div className="flex-1 flex overflow-hidden">
-        <div className="w-1/2 border-r flex flex-col">
-          <Tabs value={activeTab} onValueChange={setActiveTab} className="flex-1 flex flex-col">
-            <div className="border-b px-4">
-              <TabsList className="h-10">
-                <TabsTrigger value="description" className="text-sm">Description</TabsTrigger>
-                <TabsTrigger value="submissions" className="text-sm">Submissions ({problemSubmissions?.length ?? 0})</TabsTrigger>
-              </TabsList>
-            </div>
-
-            <ScrollArea className="flex-1">
-              <TabsContent value="description" className="p-4 mt-0 space-y-4">
-                <div>
-                  <h2 className="text-lg font-semibold mb-2">Problem Statement</h2>
-                  <p className="whitespace-pre-wrap text-sm">{problem.description}</p>
-                </div>
-                <Separator />
-                {problem.constraints.length > 0 && (
-                  <div>
-                    <h3 className="font-semibold mb-2">Constraints</h3>
-                    <ul className="list-disc list-inside space-y-1 text-sm text-muted-foreground">
-                      {problem.constraints.map((constraint, i) => (<li key={i}>{constraint}</li>))}
-                    </ul>
-                  </div>
-                )}
-                {problem.examples.length > 0 && (
-                  <>
-                    <Separator />
-                    <div>
-                      <h3 className="font-semibold mb-2">Examples</h3>
-                      {problem.examples.map((example, i) => (
-                        <div key={i} className="bg-muted rounded-lg p-4 mb-3">
-                          <div className="mb-2"><span className="text-xs font-medium text-muted-foreground">Input:</span><pre className="text-sm mt-1 font-mono">{example.input}</pre></div>
-                          <div className="mb-2"><span className="text-xs font-medium text-muted-foreground">Output:</span><pre className="text-sm mt-1 font-mono">{example.output}</pre></div>
-                          {example.explanation && <div><span className="text-xs font-medium text-muted-foreground">Explanation:</span><p className="text-sm mt-1">{example.explanation}</p></div>}
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </TabsContent>
-
-              <TabsContent value="submissions" className="p-4 mt-0">
-                <div className="space-y-3">
-                  {(!problemSubmissions || problemSubmissions.length === 0) && (
-                    <p className="text-sm text-muted-foreground text-center py-8">No submissions yet.</p>
-                  )}
-                  {problemSubmissions?.map((submission) => (
-                    <Card key={submission.id} size="sm">
-                      <CardContent className="flex items-center justify-between p-3">
-                        <div className="flex items-center gap-3">
-                          {verdictIcons[submission.verdict]}
-                          <div>
-                            <p className="text-sm font-medium capitalize">{submission.verdict.replace(/-/g, " ")}</p>
-                            <p className="text-xs text-muted-foreground">{submission.language} / {submission.submittedAt}</p>
-                          </div>
-                        </div>
-                        <div className="text-right text-sm">
-                          <p>{submission.executionTime}ms</p>
-                          <p className="text-muted-foreground">{submission.memoryUsed}MB</p>
-                        </div>
-                      </CardContent>
-                    </Card>
-                  ))}
-                </div>
-              </TabsContent>
-            </ScrollArea>
-          </Tabs>
-        </div>
-
-        <div className="w-1/2 flex flex-col">
-          <div className="border-b px-4 py-2 flex items-center justify-between">
-            <Select value={language} onValueChange={(v) => setLanguage(v as JudgeLanguage)}>
-              <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {languageOptions.map((opt) => (<SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="flex-1">
-            <Editor height="100%" language={language === "cpp" ? "cpp" : language} value={code} onChange={(value) => setCode(value ?? "")} theme="vs-dark" options={{ minimap: { enabled: false }, fontSize: 14, padding: { top: 16 }, scrollBeyondLastLine: false }} />
-          </div>
-
-          {(results || runError) && (
-            <div className="border-t max-h-60 overflow-auto bg-muted/50">
-              <div className="p-4">
-                {runError && <p className="text-sm text-destructive mb-3">{runError}</p>}
-                {results && (
-                  <>
-                    <div className="flex items-center justify-between mb-3">
-                      <div className="flex items-center gap-2">
-                        {verdictIcons[results.verdict]}
-                        <span className="font-medium capitalize">{results.verdict.replace(/-/g, " ")}</span>
-                      </div>
-                      <Badge className={verdictColors[results.verdict]}>{results.testResults.filter((r) => r.verdict === "accepted").length}/{results.testResults.length} passed</Badge>
-                    </div>
-                    <div className="space-y-2">
-                      {results.testResults.map((result, i) => (
-                        <div key={result.testCaseId} className="flex items-center justify-between p-2 rounded bg-background">
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm">Test Case {i + 1}</span>
-                            <Badge variant="outline" className={cn(result.verdict === "accepted" && "border-success text-success", result.verdict !== "accepted" && "border-destructive text-destructive")}>{result.verdict}</Badge>
-                          </div>
-                          <div className="text-sm text-muted-foreground">{result.executionTime}ms / {result.memoryUsed}MB</div>
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
+function ExampleValue({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="space-y-1">
+      <p className="text-xs font-medium text-muted-foreground">{label}</p>
+      <pre className="min-h-5 overflow-x-auto text-sm">{children}</pre>
     </div>
   );
 }

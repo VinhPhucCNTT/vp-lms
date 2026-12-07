@@ -1174,6 +1174,15 @@ function WorkspaceActivities({ module, page, onPageChange, onBack, assessmentRet
                         <StudentAssignmentPanel key={selectedActivity.id} activityId={selectedActivity.id} inWorkspace />
                     ) : selectedActivity.type === ApiActivityType.Assessment ? (
                         <StudentAssessmentOverview key={selectedActivity.id} activityId={selectedActivity.id} assessmentReturn={assessmentReturn} />
+                    ) : selectedActivity.type === ApiActivityType.Problem ? (
+                        <Button asChild>
+                            <Link
+                                to={`/student/courses/${encodeURIComponent(assessmentReturn.courseId)}/problems/${encodeURIComponent(selectedActivity.id)}`}
+                                state={{ assessmentReturn }}
+                            >
+                                Open coding problem
+                            </Link>
+                        </Button>
                     ) : (
                         <Card><CardContent className="py-8 text-sm text-muted-foreground">
                             You can browse this activity's title and type here. Its content and participation screen are not included in this workspace yet.

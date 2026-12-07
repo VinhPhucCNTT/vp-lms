@@ -67,7 +67,7 @@ function App() {
                   <Route path="courses" element={<StudentCourses />} />
                   <Route path="courses/:courseId" element={<CourseWorkspace />} />
                   <Route path="courses/:courseId/problems" element={<ProblemList />} />
-                  <Route path="courses/:courseId/problems/:problemId" element={<ProblemSolution />} />
+                  <Route path="courses/:courseId/problems/:activityId" element={<ProblemSolution />} />
                   <Route path="assignments" element={<StudentAssignments />} />
                   <Route path="assignments/:assignmentId" element={<StudentAssignmentDetailPage />} />
                   <Route path="assessments" element={<StudentAssessments />} />
