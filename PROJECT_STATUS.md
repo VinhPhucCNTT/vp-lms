@@ -22,7 +22,7 @@ Milestone 7 (Student Assessment Participation) is complete within the agreed MVP
 
 Milestone 8A.1 (Secure Coding Problem Foundation) is accepted. Milestone **8A.2 — Functional Python Judge** is implemented and accepted within the controlled-development MVP scope. The accepted implementation is `6b23ff65e1b27561a39c3b5b7ac346afb8d8f503`. Gate C made no application code changes. Execution remains disabled by default. Ordinary development returns HTTP 503 after validating a submission, without creating a row.
 
-**8B — Student Coding Problem Participation** is the next proposed milestone. Frontend integration remains open and will be assessed separately.
+**8B — Student Coding Problem Participation** is in progress. **8B.1 — Coding Problem Access and Editor Integration** is manually accepted. Submission and result retrieval are in 8B.2, followed by the 8B.3 final acceptance checkpoint.
 
 ## Completed and verified
 
@@ -225,6 +225,13 @@ The command exits without serving requests or running the development seeder. Th
 - Hidden outcomes and coarse response timing can still disclose information. Visible failures can expose bounded stdout and generated runtime summaries. Raw Python exceptions and tracebacks are withheld. Legacy results project against current live test cases. Instructor compiler and problem management routes remain intentionally unmapped.
 - AutoMapper 16.1.1 advisories `GHSA-6vhm-j9h7-f9gh` and `GHSA-gpwp-5797-mjff` remain outstanding. Direct test coverage of the lost-bookkeeping-reply fallback remains open.
 
+### Milestone 8B.1 verification
+
+- The Vite production build passed. TypeScript diagnostics decreased from 97 to 96 with no new diagnostics.
+- Codex browser checks against the ordinary execution-disabled API covered the seeded problem, eligible Python profile, Monaco editing, direct navigation, reload, and course return. Simulated responses covered activity-list pagination, missing or mismatched content, retry, and profile variants. The simulation recorded no coding submission requests.
+- User manual acceptance covered authorized detail, examples, limits, Monaco syntax highlighting, document suggestions and bracket closing, direct navigation and reload, throttled in-app problem switching, logout during a pending request, unenrolled access denial, and workspace return pagination. Lesson Markdown, assignment text submission and persistence, and assessment answer saving, flags, reload, autosave, submission, and grading passed. The local Programming Mixed Questions fixture was raised to five allowed attempts for this check.
+- Unsaved source does not survive reload. Bundled Monaco increases production asset size. A delayed detail response completing after a different account signs in was not deterministically exercised during 8B.1.
+
 ## Current known issues
 
 - The full frontend TypeScript check has unrelated errors in course workspace, activity, admin, assessment, shared UI, and legacy mock-data code; the Vite production build succeeds.
@@ -244,7 +251,8 @@ The command exits without serving requests or running the development seeder. Th
 - Lesson attachments and progress tracking are unimplemented in the student course workspace. The instructor lesson authoring workflow remains unverified.
 - Instructor attachment access, submission review, and grading. Student UI for draft attachment removal, draft cancellation, and finalized-submission withdrawal.
 - Assessment and question-group authoring, question-bank management, instructor review, detailed student attempt history and answer review, and background assessment expiry. Optional drag-and-drop, matching, ordering and coding question types remain unsupported.
-- Student coding frontend participation, course-level problem listings, submission history, custom-input Run, additional languages, coding problem availability windows, and instructor coding authoring.
+- Course-level coding problem listings, submission history, custom-input Run, additional languages, coding problem availability windows, and instructor coding authoring.
+- Assignment and Assessment labels can be difficult to distinguish. Consider distinct activity-type icons, colors, or student-facing terminology during post-MVP refinement.
 - Instructor assignment authoring, admin reporting, activity feed, announcements, and gradebook.
 
 ## Important development context

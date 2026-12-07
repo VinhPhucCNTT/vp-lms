@@ -85,6 +85,7 @@ async function requestResponse(path: string, opts: RequestOptions = {}): Promise
     const { method = "GET", body, headers = {}, signal, skipAuth = false } = opts;
 
     const url = `${getBaseUrl()}${path}`;
+    const requestToken = getToken();
     const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
     const finalHeaders: Record<string, string> = { ...headers };
 
@@ -92,13 +93,12 @@ async function requestResponse(path: string, opts: RequestOptions = {}): Promise
         finalHeaders["Content-Type"] = "application/json";
 
     if (!skipAuth) {
-        const token = getToken();
-        if (token) {
-            finalHeaders["Authorization"] = `Bearer ${token}`;
+        if (requestToken) {
+            finalHeaders["Authorization"] = `Bearer ${requestToken}`;
         }
     }
 
-    if (!skipAuth && getToken() && ["POST", "PUT", "PATCH", "DELETE"].includes(method.toUpperCase())) {
+    if (!skipAuth && requestToken && ["POST", "PUT", "PATCH", "DELETE"].includes(method.toUpperCase())) {
         finalHeaders[ANTIFORGERY_HEADER] = await getAntiforgeryToken();
     }
 
@@ -120,8 +120,11 @@ async function requestResponse(path: string, opts: RequestOptions = {}): Promise
     }
 
     if (res.status === 401) {
-        clearToken();
-        clearStoredUser();
+        // A delayed response must not sign out a different session.
+        if (getToken() === requestToken) {
+            clearToken();
+            clearStoredUser();
+        }
         throw new ApiError(401, "Your session has expired. Please sign in again.");
     }
 
