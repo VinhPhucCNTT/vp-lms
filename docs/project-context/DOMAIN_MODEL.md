@@ -1,6 +1,6 @@
 # VP-LMS domain model
 
-Accepted 9B implementation revision `b0df8ec14b9cf2d95b4d2ee8d3244bf99cc522df` · Documentation date 2026-12-08
+Accepted 10A implementation revision `4e8747150e55f9d9655b3badcf32d5425798ae2d` · Documentation date 2026-12-09
 
 The persistence model lives in `Backend/Backend.Persistence/Entities/`. EF mappings live in `Data/Configurations/` within that project. Business rules below are scoped to the named implementations.
 
@@ -47,3 +47,9 @@ The persistence model lives in `Backend/Backend.Persistence/Entities/`. EF mappi
 8A.2 Gate C verified the Python lifecycle and disclosure contract against the controlled two-host installation. 8B verified the student workspace against the same accepted backend, including pending and terminal receipt restoration and the operator's Running and Unevaluated observation. [8A.2 verification](../../PROJECT_STATUS.md#milestone-8a2-step-3) · [8B verification](../../PROJECT_STATUS.md#milestone-8b2-and-8b3-verification)
 
 Scope: source review of the main model and key service paths. Constraints describe EF mappings. This review did not audit all migrations, delete cascades or resource authorization paths. Service paths above are relative to `Backend/Backend.Api/`.
+
+## Instructor course lifecycle
+
+- Course ownership comes from the authenticated caller. New courses are unpublished and closed. Publication and enrollment availability are independent persisted fields. Unpublication preserves enrollment, descendants and activity history. Closing enrollment alone preserves eligible student access.
+- The existing partial unique index covers live titles per instructor. Metadata edits preserve image associations. New image uploads, replacement and department selection are deferred. No migration was needed.
+- Unpublished enrolled courses expose only their Sqid in the unavailable summary. Assessment deadlines continue while unpublished and are handled through request-driven expiry when authorized access resumes. [10A verification](../../PROJECT_STATUS.md#milestone-10a-verification-and-acceptance)

@@ -1,6 +1,6 @@
 # VP-LMS architecture
 
-Accepted 9B implementation revision `b0df8ec14b9cf2d95b4d2ee8d3244bf99cc522df` · Documentation date 2026-12-08
+Accepted 10A implementation revision `4e8747150e55f9d9655b3badcf32d5425798ae2d` · Documentation date 2026-12-09
 
 ## Stack and ownership
 
@@ -25,6 +25,26 @@ Accepted 9B implementation revision `b0df8ec14b9cf2d95b4d2ee8d3244bf99cc522df` �
 - `QuestionSelectionService` validates availability and computes question count and points deterministically. New grouped attempts draw and shuffle distinct questions within each assessment-local group in group order. The attempt persists selected question IDs, order and points per draw. Existing ungrouped assessments retain their question order and weights. Apply `20261201100257_AssessmentQuestionGroups` before running the current API. True/false uses strict JSON Boolean keys and answers, with no extra fields, and student questions omit the keys. True/false required no migration.
 - Assessment password management checks the intended role and course ownership through the assessment's actual activity and module, including live drafts. Password changes and removal require antiforgery. The API stores salted Argon2id hashes and exposes only `passwordRequired` as credential information. Start and password-change requests share a fixed-window limit of 20 per authenticated account per minute per API instance. This limits guessing bursts from one account on one instance. Slow guessing and coordinated load remain possible.
 - Apply `20261130200809_AssessmentPasswordHash` and run the [credential conversion procedure](../../PROJECT_STATUS.md#milestone-7c1-verification-and-rollout) with older API instances stopped. Older binaries can misread converted assessments as unprotected. The migration blocks downgrade while hashes exist.
+
+## Instructor course management
+
+- `GET /api/course/instructor` lists live owned courses with title and publication filters before stable paging by title and ID. The response includes projected instructor names and enrollment counts. `GET /api/course/instructor/{courseId}` returns persisted metadata including `id`, `instructorId`, `title`, `description`, `backgroundFileId`, `isPublished` and `enrollmentOpen`.
+- `POST /api/course` creates an unpublished and closed course owned by the caller. Multipart `PATCH /api/course/{courseId}` accepts title and description or a separate explicit `enrollmentOpen` update. Omitted fields are preserved and an empty description clears it. Titles are trimmed, nonblank and limited to 200 characters. Descriptions permit up to 10,000 characters. Duplicate live titles return HTTP 409. Uploads are rejected before any write.
+- `POST /api/course/{courseId}/publish` and `POST /api/course/{courseId}/unpublish` set the desired publication state independently and safely on repeat. Writes return persisted course state. Management uses the Instructor/Admin role policy plus actual ownership of the live course. Course mutations and `POST /api/enrollment/enroll/{courseId}` validate antiforgery.
+- Explore includes published courses without a department. The student course list represents an unpublished enrolled course as `{unavailable: {id}}`. Dashboard work counts use student access rules and workspace and activity reads still enforce publication. [10A verification](../../PROJECT_STATUS.md#milestone-10a-verification-and-acceptance)
+
+### Routes unmapped in 10A
+
+| Disposition | Operations |
+| --- | --- |
+| Pending secure restoration in 10B | `POST /api/course/{courseId}/modules`, `PUT /api/module/{moduleId}`, `POST /api/module/publish/{moduleId}`, `POST /api/module/unpublish/{moduleId}` |
+| Pending secure restoration in 10C | `POST /api/lesson/{moduleId}`, `PUT /api/lesson/{activityId}`, `POST /api/lesson/{activityId}/set-publish` |
+| Deferred deletion and reordering | `DELETE /api/course/{courseId}`, `DELETE /api/module/{moduleId}`, `POST /api/module/reorder/{moduleId}`, `DELETE /api/activity/{activityId}`, `POST /api/activity/{activityId}/reorder` |
+| Deferred progress | `GET /api/activity/{activityId}/progress`, `POST /api/activity/{activityId}/complete` |
+| Retired legacy assignment authoring | `POST /api/assignment/{moduleId}`, `PUT /api/assignment/{activityId}`, `POST /api/assignment/{activityId}/set-publish` |
+| Retired legacy assessment authoring | `POST /api/assessments/{moduleId}`, `PUT /api/assessments/{activityId}`, `POST /api/assessments/{activityId}/set-publish` |
+
+Student course and content reads, assignment participation and attachments, assessment participation and password management, instructor assignment review and grading, and student coding access remain available. External API consumers were unverified.
 
 ## Instructor assignment review and grading
 
@@ -60,7 +80,9 @@ The accepted 8B frontend passed the Vite production build with 96 existing TypeS
 
 9A passed 198 database-free tests with three opt-in Docker skips, 182 guarded PostgreSQL tests, the backend Release build and the Vite production build. Live browser checks and operator manual acceptance verified the instructor review workflow. [9A verification](../../PROJECT_STATUS.md#milestone-9a-verification-and-acceptance)
 
-9B passed 212 database-free tests with three opt-in Docker skips, 188 guarded PostgreSQL tests, the backend Release build and the Vite production build. The frontend baseline remains 90 diagnostics. Live browser and operator checks verified grading, correction and student grade retrieval. [9B verification](../../PROJECT_STATUS.md#milestone-9b-verification-and-acceptance)
+9B passed 212 database-free tests with three opt-in Docker skips, 188 guarded PostgreSQL tests, the backend Release build and the Vite production build. The 9B frontend baseline was 90 diagnostics. Live browser and operator checks verified grading, correction and student grade retrieval. [9B verification](../../PROJECT_STATUS.md#milestone-9b-verification-and-acceptance)
+
+10A full verification passed 214 database-free and 201 guarded PostgreSQL checks, with three opt-in Docker skips and both production builds passing. The final frontend correction passed 12 separate focused checks and retained 88 TypeScript diagnostics. [10A verification](../../PROJECT_STATUS.md#milestone-10a-verification-and-acceptance)
 
 ## OpenAPI export
 
