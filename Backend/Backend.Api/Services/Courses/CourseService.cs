@@ -3,7 +3,6 @@ using Backend.Api.Core.Authorization;
 using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
 using Backend.Api.Services.Common;
-using Backend.Api.Services.Content;
 using Backend.Persistence.Data;
 using Backend.Persistence.Entities.Courses;
 using Microsoft.EntityFrameworkCore;
@@ -13,27 +12,25 @@ namespace Backend.Api.Services.Courses;
 
 public interface ICourseService
 {
-    public Task<Course?> GetAsync(long courseId, CancellationToken ct = default);
-
     public Task<Course?> GetFromModuleAsync(long moduleId, CancellationToken ct = default);
 
     public Task<CourseDetailResponse?> GetDtoAsync(long courseId, CancellationToken ct = default);
 
     public Task<PaginatedResponse<StudentCourseResponse>> GetStudentCoursesAsync(PageRequest page, CancellationToken ct = default);
 
-    public Task<PaginatedResponse<InstructorCourseResponse>> GetInstructorCoursesAsync(PageRequest page, CancellationToken ct = default);
+    public Task<PaginatedResponse<InstructorCourseResponse>> GetInstructorCoursesAsync(PageRequest page, bool? isPublished, string? title, CancellationToken ct = default);
+
+    public Task<CourseSetResponse?> GetOwnedCourseAsync(long courseId, CancellationToken ct = default);
 
     public Task<ExploreCourseResponse> GetExploreAsync(CancellationToken ct = default);
 
     public Task<PaginatedResponse<CourseDetailResponse>> QueryCoursesAsync(CourseQueryRequest query, CancellationToken ct = default);
 
-    public Task<CourseSetResponse> CreateCourseAsync(CourseCreateRequest request, CancellationToken ct = default);
+    public Task<CourseSetResponse> CreateCourseAsync(string title, string? description, CancellationToken ct = default);
 
-    public Task<CourseSetResponse?> UpdateCourseAsync(Course course, CoursePatchRequest request, CancellationToken ct = default);
+    public Task<CourseSetResponse?> UpdateCourseAsync(long courseId, CoursePatchRequest request, CancellationToken ct = default);
 
-    public Task DeleteCourseAsync(Course course, CancellationToken ct = default);
-
-    public Task SetCoursePublishStatusAsync(Course course, bool value, CancellationToken ct = default);
+    public Task<CourseSetResponse?> SetCoursePublishStatusAsync(long courseId, bool value, CancellationToken ct = default);
 
     public Task<List<CourseRecentResponse>> GetRecentAsync(int count, CancellationToken ct = default);
 }
@@ -41,26 +38,14 @@ public interface ICourseService
 public class CourseService(
     IDbContextFactory<AppDbContext> dbFactory,
     CurrentUserService currentUserService,
-    IFileService fileService,
     IMapper mapper,
     SqidsEncoder<long> sqidsEncoder,
-    ILogger<CourseService> logger,
     ICourseAuthorization courseAuthorization) : ICourseService
 {
     private readonly IDbContextFactory<AppDbContext> _dbFactory = dbFactory;
     private readonly CurrentUserService _currentUserService = currentUserService;
-    private readonly IFileService _fileService = fileService;
     private readonly IMapper _mapper = mapper;
     private readonly SqidsEncoder<long> _sqidsEncoder = sqidsEncoder;
-    private readonly ILogger<CourseService> _logger = logger;
-
-    public async Task<Course?> GetAsync(long courseId, CancellationToken ct = default)
-    {
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        return await db.Courses
-            .Where(c => c.Id == courseId)
-            .FirstOrDefaultAsync(ct);
-    }
 
     public async Task<Course?> GetFromModuleAsync(long moduleId, CancellationToken ct = default)
     {
@@ -102,7 +87,9 @@ public class CourseService(
                 .Contains(c.Id));
 
         var list = await ProjectCourseDetails(courses
-            .OrderBy(c => c.Title)
+            .OrderByDescending(c => c.IsPublished)
+            .ThenBy(c => c.IsPublished ? c.Title : "")
+            .ThenBy(c => c.Id)
             .Skip((page.PageNumber - 1) * page.PageSize)
             .Take(page.PageSize))
         .ToListAsync(ct);
@@ -110,9 +97,10 @@ public class CourseService(
         List<StudentCourseResponse> results = [];
         foreach (var c in list)
         {
-            var item = new StudentCourseResponse(
-                ToCourseDetailResponse(c),
-                await ActivityService.GetCourseProgressAsync(db, c.Id, currentUserId, ct));
+            var item = c.IsPublished
+                ? new StudentCourseResponse(ToCourseDetailResponse(c),
+                    await ActivityService.GetCourseProgressAsync(db, c.Id, currentUserId, ct))
+                : new StudentCourseResponse(null, null, new UnavailableCourse(_sqidsEncoder.Encode(c.Id)));
 
             results.Add(item);
         }
@@ -124,36 +112,37 @@ public class CourseService(
             results);
     }
 
-    public async Task<PaginatedResponse<InstructorCourseResponse>> GetInstructorCoursesAsync(PageRequest page, CancellationToken ct = default)
+    public async Task<PaginatedResponse<InstructorCourseResponse>> GetInstructorCoursesAsync(
+        PageRequest page, bool? isPublished, string? title, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var currentUserId = _currentUserService.UserId;
-
-        var courses = db.Courses
-            .AsNoTracking()
-            .Where(c => c.InstructorId == currentUserId);
-
-        var list = await courses
-            .Skip((page.PageNumber - 1) * page.PageSize)
-            .Take(page.PageSize)
-            .ToListAsync(ct);
-
-        List<InstructorCourseResponse> results = [];
-        foreach (var c in list)
+        var courses = db.Courses.AsNoTracking().Where(c => c.InstructorId == _currentUserService.UserId);
+        if (isPublished is bool publication)
+            courses = courses.Where(c => c.IsPublished == publication);
+        if (!string.IsNullOrEmpty(title))
         {
-            var item = new InstructorCourseResponse(
-                _mapper.Map<CourseDetailResponse>(c),
-                c.IsPublished
-            );
-
-            results.Add(item);
+            var escaped = title.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+            courses = courses.Where(c => EF.Functions.ILike(c.Title, "%" + escaped + "%", "\\"));
         }
+
+        var list = await ProjectCourseDetails(courses
+            .OrderBy(c => c.Title).ThenBy(c => c.Id)
+            .Skip((page.PageNumber - 1) * page.PageSize)
+            .Take(page.PageSize))
+            .ToListAsync(ct);
 
         return new PaginatedResponse<InstructorCourseResponse>(
             page.PageNumber,
             page.PageSize,
             await courses.CountAsync(ct),
-            results);
+            list.ConvertAll(c => new InstructorCourseResponse(ToCourseDetailResponse(c), c.IsPublished)));
+    }
+
+    public async Task<CourseSetResponse?> GetOwnedCourseAsync(long courseId, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var course = await OwnedCourse(db, courseId).AsNoTracking().SingleOrDefaultAsync(ct);
+        return course is null ? null : ToCourseSetResponse(course);
     }
 
     public async Task<ExploreCourseResponse> GetExploreAsync(CancellationToken ct = default)
@@ -182,7 +171,8 @@ public class CourseService(
                     c.Title,
                     c.Description,
                     c.Enrollments.Count,
-                    c.EnrollmentOpen)))
+                    c.EnrollmentOpen,
+                    c.IsPublished)))
             .ToListAsync(ct);
 
         var coursesByDepartment = departmentCourses
@@ -197,7 +187,13 @@ public class CourseService(
             .ToListAsync(ct))
         .ConvertAll(ToCourseDetailResponse);
 
-        return new ExploreCourseResponse(featuredCourses, coursesByDepartment, recentlyUpdated);
+        var withoutDepartment = (await ProjectCourseDetails(publishedCourses
+                .Where(c => c.Department == null)
+                .OrderBy(c => c.Title).ThenBy(c => c.Id))
+            .ToListAsync(ct))
+            .ConvertAll(ToCourseDetailResponse);
+
+        return new ExploreCourseResponse(featuredCourses, coursesByDepartment, recentlyUpdated, withoutDepartment);
     }
 
     public async Task<PaginatedResponse<CourseDetailResponse>> QueryCoursesAsync(CourseQueryRequest query, CancellationToken ct = default)
@@ -232,75 +228,65 @@ public class CourseService(
                 list);
     }
 
-    public async Task<CourseSetResponse> CreateCourseAsync(CourseCreateRequest request, CancellationToken ct = default)
+    public async Task<CourseSetResponse> CreateCourseAsync(string title, string? description, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var course = new Course
         {
             InstructorId = _currentUserService.UserId,
-            Title = request.Title,
-            Description = request.Description ?? "",
-            EnrollmentOpen = request.EnrollmentOpen
+            Title = title,
+            Description = description ?? "",
+            IsPublished = false,
+            EnrollmentOpen = false
         };
         db.Courses.Add(course);
         await db.SaveChangesAsync(ct);
-
-        if (request.BackgroundFile is not null)
-            await UploadBackgroundAsync(db, course, request.BackgroundFile, ct);
-
-        return _mapper.Map<CourseSetResponse>(course);
+        return ToCourseSetResponse(course);
     }
 
     public async Task<CourseSetResponse?> UpdateCourseAsync(
-        Course course,
-        CoursePatchRequest request,
-        CancellationToken ct = default)
+        long courseId, CoursePatchRequest request, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var course = await OwnedCourse(db, courseId).SingleOrDefaultAsync(ct);
+        if (course is null)
+            return null;
 
-        try
+        var entry = db.Entry(course);
+        if (request.Title is not null)
         {
-            if (request.Title is not null)
-                course.Title = request.Title;
-
-            if (request.Description is not null)
-                course.Description = request.Description;
-
-            if (request.EnrollmentOpen is not null)
-                course.EnrollmentOpen = request.EnrollmentOpen.Value;
-
-            if (request.BackgroundFile is not null)
-                await UploadBackgroundAsync(db, course, request.BackgroundFile, ct);
-
-            db.Courses.Update(course);
-            await db.SaveChangesAsync(ct);
-
+            course.Title = request.Title;
+            entry.Property(c => c.Title).IsModified = true;
         }
-        catch (Exception ex)
+        if (request.Description is not null)
         {
-            _logger.LogError(ex, "Exception occured when updating course {CourseId}.", course.Id);
-            await transaction.RollbackAsync(ct);
+            course.Description = request.Description;
+            entry.Property(c => c.Description).IsModified = true;
         }
-
-        return _mapper.Map<CourseSetResponse>(course);
+        if (request.EnrollmentOpen is bool enrollmentOpen)
+        {
+            course.EnrollmentOpen = enrollmentOpen;
+            entry.Property(c => c.EnrollmentOpen).IsModified = true;
+        }
+        await db.SaveChangesAsync(ct);
+        return await GetOwnedCourseAsync(courseId, ct);
     }
 
-    public async Task DeleteCourseAsync(Course course, CancellationToken ct = default)
+    public async Task<CourseSetResponse?> SetCoursePublishStatusAsync(long courseId, bool value, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        db.Courses.Remove(course);
-        await db.SaveChangesAsync(ct);
-        return;
+        var updated = await OwnedCourse(db, courseId)
+            .ExecuteUpdateAsync(course => course
+                .SetProperty(c => c.UpdatedAt, c => c.IsPublished == value ? c.UpdatedAt : DateTime.UtcNow)
+                .SetProperty(c => c.IsPublished, value), ct);
+        return updated == 0 ? null : await GetOwnedCourseAsync(courseId, ct);
     }
 
-    public async Task SetCoursePublishStatusAsync(Course course, bool value, CancellationToken ct = default)
-    {
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        course.IsPublished = value;
-        await db.SaveChangesAsync(ct);
-        return;
-    }
+    private IQueryable<Course> OwnedCourse(AppDbContext db, long courseId) =>
+        db.Courses.Where(c => c.Id == courseId && c.InstructorId == _currentUserService.UserId);
+
+    private CourseSetResponse ToCourseSetResponse(Course course) =>
+        _mapper.Map<CourseSetResponse>(course);
 
     public async Task<List<CourseRecentResponse>> GetRecentAsync(int count, CancellationToken ct = default)
     {
@@ -354,7 +340,8 @@ public class CourseService(
             c.Title,
             c.Description,
             c.Enrollments.Count,
-            c.EnrollmentOpen));
+            c.EnrollmentOpen,
+            c.IsPublished));
 
     private CourseDetailResponse ToCourseDetailResponse(CourseDetailRow course)
         => new(
@@ -379,39 +366,11 @@ public class CourseService(
         string Title,
         string? Description,
         int EnrollmentCount,
-        bool EnrollmentOpen);
+        bool EnrollmentOpen,
+        bool IsPublished);
 
     private sealed record DepartmentCourseRow(
         string DepartmentName,
         CourseDetailRow Course);
 
-    private async Task<long> UploadBackgroundAsync(
-        AppDbContext db,
-        Course course,
-        IFormFile file,
-        CancellationToken ct = default)
-    {
-        // TODO: Validation
-        await using var stream = file.OpenReadStream();
-        var result = await _fileService.UploadAsync(
-            stream,
-            file.FileName,
-            file.ContentType,
-            _currentUserService.UserId,
-            FileCategory.CourseBackground,
-            ct);
-        if (!result.IsSuccess)
-        {
-            _logger.LogError("UploadAsync failed.");
-            throw new Exception();
-        }
-
-        if (course.BackgroundFileId is not null)
-            await _fileService.DeleteAsync((long)course.BackgroundFileId, ct);
-
-        course.BackgroundFileId = result.Value;
-        await db.SaveChangesAsync(ct);
-
-        return result.Value;
-    }
 }

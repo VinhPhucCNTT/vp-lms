@@ -14,10 +14,7 @@ public static class LessonEndpoints
         var lesson = route.MapGroup("/api/lesson");
 
         lesson.MapGet("{activityId}", HandleGetById).RequireAuthorization();
-        lesson.MapPost("{moduleId}", HandleCreate).RequireAuthorization();
-        lesson.MapPut("{activityId}", HandleUpdate).RequireAuthorization();
 
-        lesson.MapPost("{activityId}/set-publish", HandleSetPublish);
     }
 
     private static async

@@ -4,7 +4,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { StatCard } from "@/shared/components/stat-card";
 import { PageHeader } from "@/shared/components/page-header";
-import { CourseCard } from "@/shared/components/course-card";
+import { Badge } from "@/components/ui/badge";
+import { api } from "@/lib/api-client";
+import { UnavailableCourseCard } from "@/features/courses/components/unavailable-course-card";
 import { LoadingState, ErrorState } from "@/shared/components/api-states";
 import { useApi } from "@/lib/use-api";
 import { courseApi, StudentCourseResponse } from "@/features/courses/api/course-api";
@@ -15,18 +17,23 @@ export function StudentDashboard() {
   const { user } = useAuth();
   const { data: enrolledCourses, loading, error, reload } = useApi<PaginatedResponse<StudentCourseResponse>>(() => courseApi.getEnrolledCourses());
 
-  const courseCount = enrolledCourses?.data.length ?? 0;
+  const { data: stats, loading: loadingStats, error: statsError, reload: reloadStats } = useApi((signal) =>
+    api.get<{ activeCourses: number; pendingAssign: number; pendingAssessments: number; pendingProblems: number }>(
+      "/api/dashboard/student", { signal }));
 
   return (
     <div className="space-y-6">
       <PageHeader title={`Welcome back, ${user?.firstName ?? ""}!`} description="Here's an overview of your academic progress" />
 
-      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        <StatCard title="Active Courses" value={courseCount} icon={<BookOpenIcon className="size-5" />} variant="info" />
-        <StatCard title="Pending Assignments" value={0} icon={<FileTextIcon className="size-5" />} variant="warning" />
-        <StatCard title="Pending Assessments" value={0} icon={<ClipboardCheckIcon className="size-5" />} variant="warning" />
-        <StatCard title="Coding Problems" value={0} icon={<CodeIcon className="size-5" />} variant="success" />
-      </div>
+      {loadingStats ? <LoadingState label="Loading activity counts..." /> :
+        statsError ? <ErrorState message={statsError} onRetry={reloadStats} /> : stats && (
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+            <StatCard title="Active Courses" value={stats.activeCourses} icon={<BookOpenIcon className="size-5" />} variant="info" />
+            <StatCard title="Pending Assignments" value={stats.pendingAssign} icon={<FileTextIcon className="size-5" />} variant="warning" />
+            <StatCard title="Pending Assessments" value={stats.pendingAssessments} icon={<ClipboardCheckIcon className="size-5" />} variant="warning" />
+            <StatCard title="Coding Problems" value={stats.pendingProblems} icon={<CodeIcon className="size-5" />} variant="success" />
+          </div>
+        )}
 
       {loading ? (
         <LoadingState label="Loading your courses..." />
@@ -53,8 +60,22 @@ export function StudentDashboard() {
                   </div>
                 ) : (
                   <div className="grid gap-4 sm:grid-cols-2">
-                    {enrolledCourses.data.slice(0, 4).map((course) => (
-                      <CourseCard key={course.info.id} course={course} progress={0} showProgress variant="compact" />
+                    {enrolledCourses.data.slice(0, 4).map((course) => course.unavailable ? (
+                      <UnavailableCourseCard key={course.unavailable.id} />
+                    ) : (
+                      <Card key={course.info.id}>
+                        <CardHeader className="p-4 pb-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <Link className="font-semibold hover:underline" to={`/student/courses/${encodeURIComponent(course.info.id)}`}>
+                              {course.info.title}
+                            </Link>
+                            <Badge variant="secondary">Enrolled</Badge>
+                          </div>
+                        </CardHeader>
+                        <CardContent className="p-4 pt-0">
+                          <p className="text-sm text-muted-foreground line-clamp-2">{course.info.description}</p>
+                        </CardContent>
+                      </Card>
                     ))}
                   </div>
                 )}

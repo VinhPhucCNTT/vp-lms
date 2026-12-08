@@ -11,7 +11,9 @@ internal sealed class WorkspaceData(WorkspaceApiFactory api) : IAsyncDisposable
     internal const string LessonMarkdown = "# Lesson heading\n\nRead **this** first.";
     internal const string Password = "Workspace-test-login-only!";
     private readonly string marker = $"workspace-it-{Guid.NewGuid():N}";
-    private long[] userIds = [];
+    private readonly List<long> userIds = [];
+    private readonly List<long> courseIds = [];
+    private readonly List<long> fileIds = [];
 
     internal User Owner { get; private set; } = null!;
     internal User Student { get; private set; } = null!;
@@ -59,10 +61,24 @@ internal sealed class WorkspaceData(WorkspaceApiFactory api) : IAsyncDisposable
         db.Users.AddRange(Owner, Student, Unenrolled, OtherInstructor);
         db.Courses.Add(Course);
         await db.SaveChangesAsync();
-        userIds = [Owner.Id, Student.Id, Unenrolled.Id, OtherInstructor.Id];
+        userIds.AddRange([Owner.Id, Student.Id, Unenrolled.Id, OtherInstructor.Id]);
+        TrackCourse(Course.Id);
     }
 
     internal Task<HttpClient> LoginAsync(User user) => api.LoginAsync(user.Email, Password);
+
+    internal void TrackCourse(long id) => courseIds.Add(id);
+    internal void TrackFile(long id) => fileIds.Add(id);
+
+    internal async Task<User> AddAdminAsync()
+    {
+        var admin = MakeUser("Admin", UserRoles.Admin, Owner.PasswordHash);
+        await using var db = await api.OpenDbAsync();
+        db.Users.Add(admin);
+        await db.SaveChangesAsync();
+        userIds.Add(admin.Id);
+        return admin;
+    }
 
     private User MakeUser(string name, UserRoles role, string hash) => new()
     {
@@ -90,20 +106,25 @@ internal sealed class WorkspaceData(WorkspaceApiFactory api) : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (userIds.Length == 0)
+        if (userIds.Count == 0)
             return;
 
         await using var db = await api.OpenDbAsync();
         await using var tx = await db.Database.BeginTransactionAsync();
-        var courseId = Course.Id;
-        var modules = db.CourseModules.IgnoreQueryFilters().Where(m => m.CourseId == courseId);
+        // Include courses owned by fixture users even if a failed assertion prevented recording a receipt.
+        var ownedIds = await db.Courses.IgnoreQueryFilters().Where(c => userIds.Contains(c.InstructorId))
+            .Select(c => c.Id).ToListAsync();
+        var cleanupIds = courseIds.Concat(ownedIds).Distinct().ToArray();
+        var modules = db.CourseModules.IgnoreQueryFilters().Where(m => cleanupIds.Contains(m.CourseId));
         var moduleIds = modules.Select(m => m.Id);
         // Bypass soft delete and remove children before their parents, including hidden rows.
-        await db.RecentCourses.IgnoreQueryFilters().Where(r => r.CourseId == courseId).ExecuteDeleteAsync();
-        await db.Enrollments.IgnoreQueryFilters().Where(e => e.CourseId == courseId).ExecuteDeleteAsync();
+        await db.RecentCourses.IgnoreQueryFilters().Where(r => cleanupIds.Contains(r.CourseId)).ExecuteDeleteAsync();
+        await db.Enrollments.IgnoreQueryFilters().Where(e => cleanupIds.Contains(e.CourseId)).ExecuteDeleteAsync();
         await db.CourseActivities.IgnoreQueryFilters().Where(a => moduleIds.Contains(a.ModuleId)).ExecuteDeleteAsync();
         await modules.ExecuteDeleteAsync();
-        await db.Courses.IgnoreQueryFilters().Where(c => c.Id == courseId && c.Title == marker).ExecuteDeleteAsync();
+        await db.Courses.IgnoreQueryFilters().Where(c => cleanupIds.Contains(c.Id)).ExecuteDeleteAsync();
+        if (fileIds.Count > 0)
+            await db.FileAssets.IgnoreQueryFilters().Where(f => fileIds.Contains(f.Id)).ExecuteDeleteAsync();
         await db.Users.Where(u => userIds.Contains(u.Id)).ExecuteDeleteAsync();
         await tx.CommitAsync();
     }

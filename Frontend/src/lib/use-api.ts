@@ -9,7 +9,7 @@ interface UseApiState<T> {
 }
 
 export function useApi<T>(
-  fetcher: () => Promise<T>,
+  fetcher: (signal: AbortSignal) => Promise<T>,
   deps: React.DependencyList = [],
 ): UseApiState<T> {
   const [data, setData] = React.useState<T | null>(null);
@@ -19,9 +19,10 @@ export function useApi<T>(
 
   React.useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
-    fetcher()
+    fetcher(controller.signal)
       .then((result) => {
         if (active) {
           setData(result);
@@ -42,6 +43,7 @@ export function useApi<T>(
       });
     return () => {
       active = false;
+      controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, reloadKey]);

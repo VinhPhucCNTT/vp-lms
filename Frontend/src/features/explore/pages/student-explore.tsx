@@ -14,6 +14,8 @@ import {
   type ExploreCourseResponse,
 } from "@/features/courses/api/course-api";
 
+import { CourseBackground } from "@/features/courses/components/course-background";
+
 interface ExplorePageData {
   courses: ExploreCourseResponse;
   enrolledCourseIds: string[];
@@ -33,6 +35,7 @@ function ExploreCourseCard({ course, enrolled, enrolling, onEnroll }: ExploreCou
     <Card className="group hover:shadow-md transition-shadow overflow-hidden">
       <div className="h-24 bg-gradient-to-br from-primary/20 to-accent/20 relative flex items-center justify-center">
         <BookOpenIcon className="size-8 text-primary/40" />
+        {course.backgroundFileId && <CourseBackground fileId={course.backgroundFileId} className="absolute inset-0 size-full object-cover" />}
       </div>
       <CardHeader className="pb-2">
         <CardTitle className="text-base line-clamp-1">{course.title}</CardTitle>
@@ -105,9 +108,11 @@ export function StudentExplore() {
     .map(([department, courses]) => [department, courses.filter(matchesSearch)] as const)
     .filter(([, courses]) => courses.length > 0);
 
+  const departmentless = (data?.courses.withoutDepartment ?? []).filter(matchesSearch);
   const visibleCourseIds = new Set([
     ...filteredFeatured.map((course) => course.id),
     ...filteredRecent.map((course) => course.id),
+    ...departmentless.map((course) => course.id),
     ...filteredDepartments.flatMap(([, courses]) => courses.map((course) => course.id)),
   ]);
 
@@ -196,6 +201,13 @@ export function StudentExplore() {
               </div>
             </div>
           ))}
+
+          {departmentless.length > 0 && (
+            <div>
+              <h2 className="text-xl font-semibold mb-4">Courses Without a Department</h2>
+              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">{renderCourses(departmentless)}</div>
+            </div>
+          )}
 
           {filteredRecent.length > 0 && (
             <>

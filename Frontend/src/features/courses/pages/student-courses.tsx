@@ -10,15 +10,20 @@ import { EmptyState, ErrorState, LoadingState } from "@/shared/components/api-st
 import { useApi } from "@/lib/use-api";
 import { courseApi, type StudentCourseResponse } from "@/features/courses/api/course-api";
 
+import { CourseBackground } from "../components/course-background";
+import { UnavailableCourseCard } from "../components/unavailable-course-card";
+
 const PAGE_SIZE = 9;
 
 function EnrolledCourseCard({ course }: { course: StudentCourseResponse }) {
+  if (course.unavailable) return <UnavailableCourseCard />;
   const instructorName = `${course.info.instructorFirstName} ${course.info.instructorLastName}`.trim();
 
   return (
     <Card className="overflow-hidden">
-      <div className="h-28 bg-gradient-to-br from-primary/20 to-accent/20 flex items-center justify-center">
+      <div className="relative h-28 bg-gradient-to-br from-primary/20 to-accent/20 flex items-center justify-center">
         <BookOpenIcon className="size-10 text-primary/40" />
+        {course.info.backgroundFileId && <CourseBackground fileId={course.info.backgroundFileId} className="absolute inset-0 size-full object-cover" />}
       </div>
       <CardHeader className="pb-2">
         <div className="flex items-start justify-between gap-3">
@@ -62,6 +67,7 @@ export function StudentCourses() {
     const query = search.trim().toLowerCase();
     if (!query) return data.data;
     return data.data.filter((course) => {
+      if (course.unavailable) return "unavailable course".includes(query);
       const instructor = `${course.info.instructorFirstName} ${course.info.instructorLastName}`;
       return [course.info.title, course.info.description ?? "", instructor]
         .some((value) => value.toLowerCase().includes(query));
@@ -98,7 +104,7 @@ export function StudentCourses() {
       ) : (
         <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {filteredCourses.map((course) => (
-            <EnrolledCourseCard key={course.info.id} course={course} />
+            <EnrolledCourseCard key={course.unavailable?.id ?? course.info?.id} course={course} />
           ))}
         </div>
       )}

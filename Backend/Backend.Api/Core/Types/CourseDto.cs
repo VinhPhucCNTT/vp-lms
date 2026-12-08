@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Backend.Api.Core.Types;
 
 public record CourseResponse(
@@ -29,9 +31,12 @@ public record CourseDetailResponse(
 ) : IEntityResponse;
 
 public record StudentCourseResponse(
-    CourseDetailResponse Info,
-    CourseProgress Progress
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CourseDetailResponse? Info,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CourseProgress? Progress,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] UnavailableCourse? Unavailable = null
 );
+
+public record UnavailableCourse(string Id);
 
 public record InstructorCourseResponse(
     CourseDetailResponse Info,
@@ -41,7 +46,8 @@ public record InstructorCourseResponse(
 public record ExploreCourseResponse(
     List<CourseDetailResponse> Featured,
     Dictionary<string, List<CourseDetailResponse>> ByDepartment,
-    List<CourseDetailResponse> Recent
+    List<CourseDetailResponse> Recent,
+    List<CourseDetailResponse> WithoutDepartment
 );
 
 public record CourseProgress(
@@ -58,27 +64,18 @@ public record CourseQueryRequest(
     bool? EnrollmentOpen = null
 );
 
-// public record CourseCreateRequest(
-//     // string Code,
-//     string Title,
-//     string? Description,
-//     bool EnrollmentOpen,
-//     IFormFile? BackgroundFile = null
-// );
-
-public class CourseCreateRequest {
-    public string Title { get; set; } = "";
+public class CourseForm
+{
+    public string? Title { get; set; }
     public string? Description { get; set; }
-    public bool EnrollmentOpen { get; set; }
+    public bool? EnrollmentOpen { get; set; }
     public IFormFile? BackgroundFile { get; set; }
 }
 
 public record CoursePatchRequest(
-    // string? Code,
     string? Title,
     string? Description,
-    bool? EnrollmentOpen,
-    IFormFile? BackgroundFile
+    bool? EnrollmentOpen
 );
 
 public record CourseSetResponse(

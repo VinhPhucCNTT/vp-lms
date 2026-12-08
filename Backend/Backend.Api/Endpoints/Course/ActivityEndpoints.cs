@@ -8,21 +8,6 @@ namespace Backend.Api.Endpoints.Course;
 
 public static class ActivityEndpoints
 {
-    public static void AddActivityEndpoints(this IEndpointRouteBuilder route)
-    {
-        var activity = route.MapGroup("/api/activity").WithTags("Activities");
-
-        activity.MapGet("{activityId}/progress", HandleGetProgress)
-            .RequireAuthorization("IsStudent");
-        activity.MapPost("{activityId}/complete", HandleComplete)
-            .RequireAuthorization("IsStudent");
-
-        activity.MapDelete("{activityId}", HandleDelete).RequireAuthorization();
-        // activity.MapPost("{moduleId}/publish/{activityId}", HandlePublish).RequireAuthorization();
-        // activity.MapPost("{moduleId}/unpublish/{activityId}", HandleUnpublish).RequireAuthorization();
-        activity.MapPost("{activityId}/reorder", HandleReorder).RequireAuthorization();
-    }
-
     private static async
         Task<Results<Ok<ActivityProgressResponse>, BadRequest, NotFound>>
         HandleGetProgress(

@@ -1,9 +1,7 @@
 import { z } from "zod";
 import { api } from "@/lib/api-client";
-import { imageFileSchema, PageRequest } from "@/shared/schemas";
 import { NonNegativeInteger, PaginatedResponse } from "@/shared/types";
 import { ActivityResponse } from "@/features/activity/activity-api";
-import { Course } from "../types/course";
 
 // Backend DTOs — these match the ASP.NET Core API response shapes.
 // IDs are Sqid-encoded strings and should be treated as opaque.
@@ -22,32 +20,18 @@ export const courseQuerySchema = z.object({
 export type CourseQueryRequest = z.infer<typeof courseQuerySchema>;
 
 export const courseCreateSchema = z.object({
-    title: z.string(),
-    description: z.string().nullable(),
-    enrollmentOpen: z.boolean(),
-    backgroundFile: imageFileSchema.nullable()
+    title: z.string().trim().min(1, "Enter a course title.").max(200, "Use at most 200 characters."),
+    description: z.string().max(10_000, "Use at most 10,000 characters."),
 });
 export type CourseCreateRequest = z.infer<typeof courseCreateSchema>;
+export type CoursePatchRequest = Partial<CourseCreateRequest & { enrollmentOpen: boolean }>;
 
-export const coursePatchSchema = courseCreateSchema.partial();
-export type CoursePatchRequest = z.infer<typeof coursePatchSchema>;
-
-// REQUEST MAPPER
-
-export function toCourseCreateFormData(
-    data: CourseCreateRequest
-): FormData {
-    const formData = new FormData();
-
-    formData.append("title", data.title);
-    formData.append("description", data.description ?? "");
-    formData.append("enrollmentOpen", String(data.enrollmentOpen));
-
-    if (data.backgroundFile) {
-        formData.append("backgroundFile", data.backgroundFile);
-    }
-
-    return formData;
+function toCourseFormData(data: CoursePatchRequest): FormData {
+    const form = new FormData();
+    if (data.title !== undefined) form.set("title", data.title);
+    if (data.description !== undefined) form.set("description", data.description);
+    if (data.enrollmentOpen !== undefined) form.set("enrollmentOpen", String(data.enrollmentOpen));
+    return form;
 }
 
 // RESPONSES
@@ -61,13 +45,13 @@ export interface CourseResponse {
 }
 
 export interface CourseSetResponse {
-    id: string,
-    creatorId: string,
-    title: string,
-    description?: string,
-    isPublished: boolean,
-    enrollmentOpen: boolean,
-    backgroundFileId?: string
+    id: string;
+    instructorId: string;
+    title: string;
+    description: string | null;
+    isPublished: boolean;
+    enrollmentOpen: boolean;
+    backgroundFileId: string | null;
 }
 
 export interface CourseRecentResponse {
@@ -93,10 +77,9 @@ export interface CourseProgress {
     total: NonNegativeInteger<number>
 }
 
-export interface StudentCourseResponse {
-    info: CourseDetailResponse,
-    progress: CourseProgress
-}
+export type StudentCourseResponse =
+    | { info: CourseDetailResponse; progress: CourseProgress; unavailable?: never }
+    | { unavailable: { id: string }; info?: never; progress?: never };
 
 export interface InstructorCourseResponse {
     info: CourseDetailResponse,
@@ -106,7 +89,8 @@ export interface InstructorCourseResponse {
 export interface ExploreCourseResponse {
     featured: CourseDetailResponse[],
     byDepartment: Record<string, CourseDetailResponse[]>,
-    recent: CourseDetailResponse[]
+    recent: CourseDetailResponse[],
+    withoutDepartment: CourseDetailResponse[]
 }
 
 export interface EnrollmentResponse {
@@ -173,9 +157,9 @@ export const courseApi = {
         return api.get<CourseDetailResponse>(`/api/course/${courseId}`);
     },
 
-    async getCourseModules(courseId: string, pageNumber = 1, pageSize = 10): Promise<PaginatedResponse<ModuleResponse>> {
+    async getCourseModules(courseId: string, pageNumber = 1, pageSize = 10, signal?: AbortSignal): Promise<PaginatedResponse<ModuleResponse>> {
         const params = new URLSearchParams({ pageNumber: String(pageNumber), pageSize: String(pageSize) });
-        return api.get<PaginatedResponse<ModuleResponse>>(`/api/course/${courseId}/modules?${params}`);
+        return api.get<PaginatedResponse<ModuleResponse>>(`/api/course/${encodeURIComponent(courseId)}/modules?${params}`, { signal });
     },
 
     async getModuleActivities(moduleId: string, pageNumber = 1, pageSize = 10): Promise<PaginatedResponse<ActivityResponse>> {
@@ -203,62 +187,16 @@ export const courseApi = {
         return api.get<EnrollmentResponse[]>("/api/enrollment/user");
     },
 
-    // Instructor: list courses created by the current instructor
-    async getInstructorCourses(): Promise<PaginatedResponse<InstructorCourseResponse>> {
-        const dtos = await api.get<PaginatedResponse<InstructorCourseResponse>>("/api/course/instructor");
-        return dtos;
+    async getInstructorCourses(pageNumber = 1, pageSize = 10, title = "", isPublished?: boolean, signal?: AbortSignal) {
+        const params = new URLSearchParams({ pageNumber: String(pageNumber), pageSize: String(pageSize) });
+        if (title) params.set("title", title);
+        if (isPublished !== undefined) params.set("isPublished", String(isPublished));
+        return api.get<PaginatedResponse<InstructorCourseResponse>>(`/api/course/instructor?${params}`, { signal });
     },
 
-    // TODO: Implement (admin dto and endpoint)
-    // Admin: list all courses
-    // async getAllCourses(): Promise<Course[]> {
-    //   const response = await api.get<PaginatedCourseDto>("/api/course");
-    //   return response.data.map(mapCourse);
-    // },
-
-    // Get a single course with modules, activities, lessons
-    // TODO: This might not be needed
-    async getCourseDetail(courseId: string, page: PageRequest): Promise<Course> {
-        const pageParams = new URLSearchParams({
-            pageNumber: page.pageNumber.toString(),
-            pageSize: page.pageSize.toString()
-        }).toString();
-
-        const course = await api.get<CourseDetailResponse>(`/api/course/${courseId}?` + pageParams);
-        const modules = await api.get<PaginatedResponse<ModuleResponse>>(`/api/course/${courseId}/modules?` + pageParams);
-
-        let activities = new Map<string, PaginatedResponse<ActivityResponse>>;
-        for (let module of modules.data) {
-            const response = await api.get<PaginatedResponse<ActivityResponse>>(`/api/module/${module.id}/activities?` + pageParams);
-            activities.set(module.id, response);
-        }
-
-        return new Course(course, modules, activities);
+    async getOwnedCourse(courseId: string, signal?: AbortSignal) {
+        return api.get<CourseSetResponse>(`/api/course/instructor/${encodeURIComponent(courseId)}`, { signal });
     },
-
-    // TODO: Move activities related apis to activity feature
-    // // Student: list published resources in a module
-    // async getModuleActivities(moduleId: string, page: PageRequest): Promise<PaginatedResponse<ActivityResponse>> {
-    //   const pageParams = new URLSearchParams({
-    //       pageNumber: page.pageNumber.toString(),
-    //       pageSize: page.pageSize.toString()
-    //   }).toString();
-    //
-    //   return api.get<PaginatedResponse<ActivityResponse>>(`/api/module/${moduleId}/activities?` + pageParams);
-    // },
-    //
-    // // Student: get the content for a lesson resource
-    // async getLesson(resourceId: string): Promise<LessonDto> {
-    //   return api.get<LessonDto>(`/api/lesson/${resourceId}`);
-    // },
-    //
-    // async getResourceProgress(resourceId: string): Promise<ResourceProgressDto> {
-    //   return api.get<ResourceProgressDto>(`/api/resource/${resourceId}/progress`);
-    // },
-    //
-    // async completeResource(resourceId: string): Promise<ResourceProgressDto> {
-    //   return api.post<ResourceProgressDto>(`/api/resource/${resourceId}/complete`);
-    // },
 
     // Enroll in a course
     async enroll(courseId: string): Promise<EnrollmentResponse> {
@@ -271,22 +209,19 @@ export const courseApi = {
     },
 
     async createCourse(data: CourseCreateRequest): Promise<CourseSetResponse> {
-        const response = await api.post<CourseSetResponse>('/api/course/', toCourseCreateFormData(data));
-        return response;
+        const course = await api.post<CourseSetResponse>("/api/course", toCourseFormData(data));
+        if (typeof course?.id !== "string" || course.id.length === 0) {
+            throw new Error("The course identity could not be confirmed.");
+        }
+        return course;
     },
 
-    // Update a course
     async updateCourse(courseId: string, data: CoursePatchRequest): Promise<CourseSetResponse> {
-        const response = await api.put<CourseSetResponse>(`/api/course/${courseId}`, data);
-        return response;
+        return api.patch<CourseSetResponse>(`/api/course/${encodeURIComponent(courseId)}`, toCourseFormData(data));
     },
 
-    // Publish / archive
-    async publish(courseId: string): Promise<void> {
-        await api.post(`/api/course/${courseId}/publish`);
-    },
-
-    async unpublish(courseId: string): Promise<void> {
-        await api.post(`/api/course/${courseId}/unpublish`);
+    async setPublication(courseId: string, published: boolean): Promise<CourseSetResponse> {
+        const action = published ? "publish" : "unpublish";
+        return api.post<CourseSetResponse>(`/api/course/${encodeURIComponent(courseId)}/${action}`);
     },
 };

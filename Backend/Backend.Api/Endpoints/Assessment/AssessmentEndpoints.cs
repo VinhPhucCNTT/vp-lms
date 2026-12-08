@@ -47,12 +47,6 @@ public static class AssessmentEndpoints
             "{activityId}/attempt/{attemptId}/submit",
             HandleSubmit).RequireAuthorization("IsStudent").AddEndpointFilter(ValidateAntiforgeryAsync);
 
-        assessment.MapPost("{moduleId}", HandleCreate);
-
-        assessment.MapPut("{activityId}", HandleUpdate);
-
-        assessment.MapPost("{activityId}/set-publish", HandleSetPublish);
-
         assessment.MapGet("{activityId}/password", HandleGetPassword)
             .RequireAuthorization("IsInstructor");
         assessment.MapPost("{activityId}/password", HandleSetPassword)
@@ -262,7 +256,6 @@ public static class AssessmentEndpoints
             ? TypedResults.Ok(result)
             : TypedResults.NotFound("Assessment not found.");
     }
-
 
     private static async
         Task<Results<Ok<bool>, BadRequest, NotFound<string>>>

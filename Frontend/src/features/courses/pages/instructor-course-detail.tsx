@@ -1,43 +1,227 @@
-import { Link, useParams } from "react-router-dom";
+import { useCallback, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { Link, useLocation, useParams } from "react-router-dom";
 import { ArrowLeftIcon } from "lucide-react";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { ApiError, getToken } from "@/lib/api-client";
 import { useApi } from "@/lib/use-api";
-import { courseApi } from "@/features/courses/api/course-api";
 import { ErrorState, LoadingState } from "@/shared/components/api-states";
-import { PageRequest } from "@/shared/schemas";
-
-const defaultPage = {pageNumber: 1, pageSize: 10} as PageRequest;
+import { courseApi, courseCreateSchema, type CourseCreateRequest, type CourseSetResponse } from "../api/course-api";
+import { CourseBackground } from "../components/course-background";
+import { useInstructorReviewSession } from "../hooks/use-instructor-review-session";
 
 export function InstructorCourseDetail() {
   const { courseId } = useParams<{ courseId: string }>();
-  const { data, loading, error, reload } = useApi(
-    () => courseApi.getCourseDetail(courseId ?? "", defaultPage),
-    [courseId],
+  const token = useInstructorReviewSession();
+  const location = useLocation();
+  if (!token || !courseId) return <p>Course details are unavailable.</p>;
+  return <CourseManagement key={JSON.stringify([token, courseId])} token={token} courseId={courseId}
+    created={location.state?.courseCreated === courseId} />;
+}
+
+function CourseManagement({ token, courseId, created }: { token: string; courseId: string; created: boolean }) {
+  const [course, setCourse] = useState<CourseSetResponse | null>(null);
+  const [draft, setDraft] = useState<Partial<CourseCreateRequest>>({});
+  const [readState, setReadState] = useState<"loading" | "ready" | "failed" | "unavailable">("loading");
+  const [mutationError, setMutationError] = useState("");
+  const [uncertain, setUncertain] = useState(false);
+  const [notice, setNotice] = useState(created ? "Course created." : "");
+  const [busy, setBusy] = useState(false);
+  const mounted = useRef(false);
+  const pending = useRef(false);
+  const read = useRef<AbortController | null>(null);
+  const active = useCallback(() => mounted.current && getToken() === token, [token]);
+
+  const refresh = useCallback(async () => {
+    if (!active()) return;
+    read.current?.abort();
+    const request = new AbortController();
+    read.current = request;
+    setReadState("loading");
+    try {
+      const saved = await courseApi.getOwnedCourse(courseId, request.signal);
+      if (!active() || request.signal.aborted) return;
+      if (saved.id !== courseId) throw new Error("Course identity mismatch.");
+      setCourse(saved);
+      setReadState("ready");
+    } catch (err) {
+      if (!active() || request.signal.aborted) return;
+      setReadState(err instanceof ApiError && err.status === 404 ? "unavailable" : "failed");
+    }
+  }, [active, courseId]);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    void refresh();
+    return () => {
+      mounted.current = false;
+      read.current?.abort();
+    };
+  }, [refresh]);
+
+  async function mutate(operation: () => Promise<CourseSetResponse>, success: string, clearDraft = false) {
+    if (!active() || pending.current || readState !== "ready") return;
+    pending.current = true;
+    setBusy(true);
+    setNotice("");
+    setMutationError("");
+    setUncertain(false);
+    try {
+      const saved = await operation();
+      if (!active()) return;
+      if (saved.id !== courseId) throw new Error("Course identity mismatch.");
+      setCourse(saved);
+      if (clearDraft) setDraft({});
+      setNotice(success);
+      await refresh();
+    } catch (err) {
+      if (!active()) return;
+      if (!(err instanceof ApiError) || err.status === 0 || err.status >= 500) {
+        setUncertain(true);
+        setMutationError("The change may have been saved. Check the stored course before making another change.");
+        setReadState("failed");
+      } else {
+        setMutationError(err.message);
+        if (err.status === 404) setReadState("unavailable");
+      }
+    } finally {
+      pending.current = false;
+      if (active()) setBusy(false);
+    }
+  }
+
+  if (getToken() !== token) return null;
+  const back = (
+    <Link to="/instructor/courses" className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground">
+      <ArrowLeftIcon className="size-4" /> Back to My Courses
+    </Link>
   );
 
-  if (loading) return <LoadingState label="Loading course..." />;
-  if (error) return <ErrorState message={error} onRetry={reload} />;
-  if (!data) return <ErrorState message="Course details are unavailable." onRetry={reload} />;
+  if (!course || readState === "unavailable") {
+    return <div className="space-y-6">
+      {back}
+      {notice && <p role="status" className="text-sm">{notice}</p>}
+      {readState === "loading" ? <LoadingState label="Loading course..." /> :
+        <ErrorState message={readState === "unavailable" ? "Course details are unavailable." : "Could not load course details."}
+          onRetry={refresh} />}
+    </div>;
+  }
+
+  const disabled = busy || readState !== "ready";
+  const pendingEdit = Object.keys(draft).length > 0;
+  const title = draft.title ?? course.title;
+  const description = draft.description ?? course.description ?? "";
+
+  function save(event: FormEvent) {
+    event.preventDefault();
+    if (disabled || pending.current || !course) return;
+    const result = courseCreateSchema.safeParse({ title, description });
+    if (!result.success) {
+      setMutationError(result.error.issues[0].message);
+      return;
+    }
+    const patch: Partial<CourseCreateRequest> = {};
+    if (draft.title !== undefined && result.data.title !== course.title) patch.title = result.data.title;
+    if (draft.description !== undefined && result.data.description !== (course.description ?? "")) patch.description = result.data.description;
+    if (Object.keys(patch).length === 0) {
+      setDraft({});
+      setMutationError("");
+      return;
+    }
+    void mutate(() => courseApi.updateCourse(courseId, patch), "Course details saved.", true);
+  }
 
   return (
     <div className="space-y-6">
-      <Link to="/instructor/courses" className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground">
-        <ArrowLeftIcon className="size-4" /> Back to My Courses
-      </Link>
-      <div>
-        <div className="flex items-center gap-2">
-          <Badge variant="secondary">Course</Badge>
+      {back}
+      <div className="space-y-2">
+        <div className="flex flex-wrap gap-2">
+          <Badge variant="secondary">{course.isPublished ? "Published" : "Unpublished"}</Badge>
+          <Badge variant="outline">Enrollment {course.enrollmentOpen ? "open" : "closed"}</Badge>
         </div>
-        <h1 className="mt-2 text-2xl font-bold tracking-tight">{data.title}</h1>
-        <p className="mt-2 text-muted-foreground">{data.description || "No description provided."}</p>
+        <h1 className="text-2xl font-bold tracking-tight">{course.title}</h1>
+        {course.backgroundFileId && <CourseBackground fileId={course.backgroundFileId} className="h-28 w-full rounded-md object-cover" />}
       </div>
+      {notice && <p role="status" className="text-sm">{notice}</p>}
+      {mutationError && (!uncertain || readState !== "ready") &&
+        <p role="alert" className="text-sm text-destructive">{mutationError}</p>}
+      {readState === "failed" && <ErrorState message={notice ? "The change was saved, but refreshing the course failed." : "Could not confirm the stored course."}
+        onRetry={refresh} />}
+      {busy && <p role="status" className="text-sm text-muted-foreground">Saving or checking the course...</p>}
       <Card>
-        <CardHeader><CardTitle>Modules</CardTitle></CardHeader>
-        <CardContent className="text-sm text-muted-foreground">
-          {data.modules.maxCount === 0 ? "No modules have been added yet." : `${data.modules.maxCount} module${data.modules.maxCount === 1 ? "" : "s"}`}
+        <CardHeader><CardTitle>Course details</CardTitle></CardHeader>
+        <CardContent>
+          <form onSubmit={save} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="course-title">Title</Label>
+              <Input id="course-title" required maxLength={200} value={title} disabled={busy}
+                onChange={(event) => setDraft((previous) => ({ ...previous, title: event.target.value }))} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="course-description">Description (optional)</Label>
+              <Textarea id="course-description" maxLength={10000} value={description} disabled={busy}
+                onChange={(event) => setDraft((previous) => ({ ...previous, description: event.target.value }))} />
+            </div>
+            {uncertain && readState === "ready" && (
+              <div role="status" className="space-y-1 text-sm text-muted-foreground">
+                <p>Stored course checked. Review its saved values before trying again.</p>
+                {pendingEdit && <p>Saved description — {course.description || "Empty"}</p>}
+              </div>
+            )}
+            <Button type="submit" disabled={disabled || !pendingEdit}>Save details</Button>
+          </form>
         </CardContent>
       </Card>
+      <Card>
+        <CardHeader><CardTitle>Publication and enrollment</CardTitle></CardHeader>
+        <CardContent className="flex flex-wrap gap-3">
+          {course.isPublished ? (
+            <AlertDialog>
+              <AlertDialogTrigger asChild><Button variant="outline" disabled={disabled}>Unpublish course</Button></AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Unpublish this course?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    Students will lose access to the course and its activities. Existing enrollments, submissions and grades are retained.
+                    In-progress activities may be interrupted. Assessment deadlines continue to apply.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction variant="destructive"
+                    onClick={() => void mutate(() => courseApi.setPublication(courseId, false), "Course unpublished.")}>
+                    Unpublish course
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          ) : (
+            <Button variant="outline" disabled={disabled}
+              onClick={() => void mutate(() => courseApi.setPublication(courseId, true), "Course published.")}>Publish course</Button>
+          )}
+          <Button variant="outline" disabled={disabled} onClick={() => {
+            const open = !course.enrollmentOpen;
+            void mutate(() => courseApi.updateCourse(courseId, { enrollmentOpen: open }), open ? "Enrollment opened." : "Enrollment closed.");
+          }}>{course.enrollmentOpen ? "Close enrollment" : "Open enrollment"}</Button>
+        </CardContent>
+      </Card>
+      <CourseModuleSummary courseId={courseId} />
     </div>
   );
+}
+
+function CourseModuleSummary({ courseId }: { courseId: string }) {
+  const { data, loading, error, reload } = useApi((signal) => courseApi.getCourseModules(courseId, 1, 1, signal));
+  return <Card>
+    <CardHeader><CardTitle>Modules</CardTitle></CardHeader>
+    <CardContent className="text-sm text-muted-foreground">
+      {loading ? "Loading modules..." : error ? <ErrorState message={error} onRetry={reload} /> :
+        !data?.maxCount ? "No modules have been added yet." : `${data.maxCount} module${data.maxCount === 1 ? "" : "s"}`}
+    </CardContent>
+  </Card>;
 }

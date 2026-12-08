@@ -18,8 +18,6 @@ public static class AssignmentEndpoints
 
         assignment.MapGet("/", HandleQuery).RequireAuthorization("IsStudent");
         assignment.MapGet("{activityId}", HandleGetById).RequireAuthorization("IsStudent");
-        assignment.MapPost("{moduleId}", HandleCreate).RequireAuthorization("IsInstructor");
-        assignment.MapPut("{activityId}", HandleUpdate).RequireAuthorization("IsInstructor");
 
         assignment.MapPost("{activityId}/upload", HandleUpload).RequireAuthorization("IsStudent");
         assignment.MapPost("{activityId}/submit", HandleSubmit).RequireAuthorization("IsStudent");
@@ -27,7 +25,6 @@ public static class AssignmentEndpoints
 
         assignment.MapGet("{activityId}/submission/student-self", HandleGetOwnSubmit).RequireAuthorization("IsStudent");
 
-        assignment.MapPost("{activityId}/set-publish", HandleSetPublish).RequireAuthorization("IsInstructor");
     }
 
     private static async Task<Ok<List<StudentAssignmentSummaryResponse>>> HandleQuery(
@@ -293,7 +290,6 @@ public static class AssignmentEndpoints
         var result = await submissionService.GetUngradedAsync(decoded[0], page, ct);
         return TypedResults.Ok(result);
     }
-
 
     private static async
         Task<Results<Ok<bool>, BadRequest, NotFound<string>>>

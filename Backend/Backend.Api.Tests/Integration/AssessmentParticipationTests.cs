@@ -190,6 +190,43 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
     }
 
     [Fact]
+    public async Task CourseUnpublicationSuppressesDashboardWorkAndDoesNotPauseAnAttempt()
+    {
+        await using var data = new WorkspaceData(api);
+        var assessment = await SeedAsync(data);
+        using var student = await data.LoginAsync(data.Student);
+        using var owner = await data.LoginAsync(data.Owner);
+        var ownerToken = await TokenAsync(owner);
+        var before = (await student.GetFromJsonAsync<StudentStatsResponse>("/api/dashboard/student"))!;
+        Assert.Equal(1, before.PendingAssessments);
+        var url = Url(assessment.ActivityId);
+        var attempt = await StartAsync(student, url, await TokenAsync(student));
+        var attemptUrl = AttemptUrl(url, attempt.AssessmentAttemptSqid);
+
+        await ExpectAsync(InstructorCourseManagementTests.SendAsync(owner, HttpMethod.Post, data.CourseUrl + "/unpublish", ownerToken), HttpStatusCode.OK);
+        var hidden = (await student.GetFromJsonAsync<StudentStatsResponse>("/api/dashboard/student"))!;
+        Assert.Equal(0, hidden.ActiveCourses);
+        Assert.Equal(0, hidden.PendingAssessments);
+        await ExpectAsync(student.GetAsync(attemptUrl), HttpStatusCode.NotFound);
+
+        var expiredAt = DateTime.UtcNow.AddSeconds(-1);
+        await using (var db = await api.OpenDbAsync())
+        {
+            var stored = await db.AssessmentAttempts.SingleAsync(a => a.AssessmentId == assessment.Id);
+            Assert.Equal(AssessmentAttemptStatus.InProgress, stored.Status);
+            Assert.InRange((attempt.ExpiresAt!.Value - stored.ExpiresAt!.Value).Duration().Ticks, 0, 9);
+            stored.ExpiresAt = expiredAt; // Simulate a deadline passing while the course is unpublished.
+            await db.SaveChangesAsync();
+        }
+        await ExpectAsync(student.GetAsync(attemptUrl), HttpStatusCode.NotFound);
+        await ExpectAsync(InstructorCourseManagementTests.SendAsync(owner, HttpMethod.Post, data.CourseUrl + "/publish", ownerToken), HttpStatusCode.OK);
+        var restored = await ReadAsync(student, attemptUrl);
+        Assert.Equal("Expired", restored.Status);
+        Assert.Equal(attempt.AssessmentAttemptSqid, restored.AssessmentAttemptSqid);
+        Assert.InRange((restored.ExpiresAt!.Value - expiredAt).Duration().Ticks, 0, 9);
+    }
+
+    [Fact]
     public async Task WrongActivityQuestionAndOwnerCannotFinalizeExpiredAttempt()
     {
         await using var data = new WorkspaceData(api);

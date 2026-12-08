@@ -41,7 +41,7 @@ public class DashboardService(
 
         var activeCourses = await db.Enrollments
             .AsNoTracking()
-            .Where(e => e.UserId == currentUserId)
+            .Where(e => e.UserId == currentUserId && !e.Course.IsDeleted && e.Course.IsPublished)
             .Select(e => e.CourseId)
             .Distinct()
             .CountAsync(ct);
@@ -118,49 +118,17 @@ public class DashboardService(
             gradedThisWeek);
     }
 
-    public async Task<List<long>> GetStudentActivityIdsAsync(
+    public Task<List<long>> GetStudentActivityIdsAsync(
         AppDbContext db,
         ActivityType type,
         long userId,
-        CancellationToken ct = default)
-    {
-        System.Linq.Expressions.Expression<Func<CourseActivity, long>> selectExpr;
-
-        switch (type)
+        CancellationToken ct = default) => type switch
         {
-            case ActivityType.Lesson:
-                selectExpr = r => r.Lesson!.Id;
-                break;
-            case ActivityType.Assignment:
-                selectExpr = r => r.Assignment!.Id;
-                break;
-            case ActivityType.Assessment:
-                selectExpr = r => r.Assessment!.Id;
-                break;
-            case ActivityType.Problem:
-                selectExpr = r => r.Problem!.Id;
-                break;
-            default:
-                return [];
-        }
-
-        var courseIds = db.Enrollments
-            .AsNoTracking()
-            .Where(e => e.UserId == userId)
-            .Select(e => e.CourseId)
-            .Distinct();
-        var moduleIds = await db.CourseModules
-            .AsNoTracking()
-            .Where(m => m.IsPublished && courseIds.Contains(m.CourseId))
-            .Select(m => m.Id)
-            .ToListAsync(ct);
-
-        return await db.CourseActivities
-            .AsNoTracking()
-            .Where(r => r.IsPublished && r.Type == type && moduleIds.Contains(r.ModuleId))
-            .Select(selectExpr)
-            .ToListAsync(ct);
-    }
+            ActivityType.Assignment => StudentAssignmentAccess.Query(db, userId).Select(a => a.Id).ToListAsync(ct),
+            ActivityType.Assessment => StudentAssessmentAccess.Query(db, userId).Select(a => a.Id).ToListAsync(ct),
+            ActivityType.Problem => StudentCodingProblemAccess.Query(db, userId).Select(p => p.Id).ToListAsync(ct),
+            _ => Task.FromResult(new List<long>())
+        };
 
     public async Task<List<long>> GetInstructorActivityIdsAsync(
         AppDbContext db,

@@ -19,6 +19,52 @@ namespace Backend.Api.Tests.Integration;
 public sealed class InstructorAssignmentGradingTests(WorkspaceApiFactory api)
 {
     [Fact]
+    public async Task CoursePublicationHidesStudentDraftAndGradeButPreservesHistoricalReview()
+    {
+        await using var data = new WorkspaceData(api);
+        var assignment = await SeedAssignmentAsync(data);
+        using var student = await data.LoginAsync(data.Student);
+        using var peer = await data.LoginAsync(data.Unenrolled);
+        using var owner = await data.LoginAsync(data.Owner);
+        var finalized = await FinalizeAsync(data, assignment, student);
+        var token = await TokenAsync(owner);
+        using var gradeReply = await SendAsync(owner, HttpMethod.Post, GradeUrl(finalized.Id), token, new { score = 82.25 });
+        var grade = await ReadAsync<AssignmentGradeResponse>(gradeReply);
+        long draftId;
+        await using (var db = await api.OpenDbAsync())
+        {
+            var draft = new AssignmentSubmission { AssignmentId = assignment.Id, UserId = data.Unenrolled.Id, SubmissionText = "Preserved draft" };
+            db.AssignmentSubmissions.Add(draft);
+            await db.SaveChangesAsync();
+            draftId = draft.Id;
+        }
+
+        var selfUrl = ActivityUrl(data) + "/submission/student-self";
+        await InstructorCourseManagementTests.ExpectAsync(
+            InstructorCourseManagementTests.SendAsync(owner, HttpMethod.Post, data.CourseUrl + "/unpublish", token), HttpStatusCode.OK);
+        await InstructorCourseManagementTests.ExpectAsync(student.GetAsync(selfUrl), HttpStatusCode.NotFound);
+        await InstructorCourseManagementTests.ExpectAsync(peer.GetAsync(selfUrl), HttpStatusCode.NotFound);
+        await InstructorCourseManagementTests.ExpectAsync(owner.GetAsync(ReviewUrl(finalized.Id)), HttpStatusCode.OK);
+
+        await InstructorCourseManagementTests.ExpectAsync(
+            InstructorCourseManagementTests.SendAsync(owner, HttpMethod.Post, data.CourseUrl + "/publish", token), HttpStatusCode.OK);
+        using var restoredDraft = await peer.GetAsync(selfUrl);
+        restoredDraft.EnsureSuccessStatusCode();
+        Assert.Contains("Preserved draft", await restoredDraft.Content.ReadAsStringAsync());
+        using var restoredGrade = await student.GetAsync(selfUrl);
+        restoredGrade.EnsureSuccessStatusCode();
+        Assert.Contains("82.25", await restoredGrade.Content.ReadAsStringAsync());
+        Assert.Equal(grade.Id, api.Encode((await ReadStoredGradeAsync(finalized.Id)).Id));
+
+        await using var fresh = await api.OpenDbAsync();
+        Assert.Null((await fresh.AssignmentSubmissions.SingleAsync(s => s.Id == draftId)).SubmittedOn);
+        Assert.True((await fresh.CourseActivities.SingleAsync(a => a.Id == assignment.ActivityId)).IsPublished);
+        Assert.True((await fresh.CourseModules.SingleAsync(m => m.Id == data.MainModule.Id)).IsPublished);
+        Assert.False((await fresh.CourseModules.SingleAsync(m => m.Id == data.DraftModule.Id)).IsPublished);
+        Assert.Equal(2, await fresh.Enrollments.CountAsync(e => e.CourseId == data.Course.Id));
+    }
+
+    [Fact]
     public async Task GradesPersistAsOneRecordAndOnlyTheSubmittingStudentCanReadThem()
     {
         await using var data = new WorkspaceData(api);

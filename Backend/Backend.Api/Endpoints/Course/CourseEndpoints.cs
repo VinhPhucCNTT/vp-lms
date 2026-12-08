@@ -1,10 +1,10 @@
-using Backend.Api.Core.Authorization;
 using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
 using Backend.Api.Services.Courses;
-using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using Sqids;
 
 namespace Backend.Api.Endpoints.Course;
@@ -17,20 +17,25 @@ public static class CourseEndpoints
 
         course.MapGet("{courseId}", HandleGetCourseById).WithDescription("Get by Id.");
         course.MapGet("student", HandleGetStudent).WithDescription("Get current student courses.");
-        course.MapGet("instructor", HandleGetInstructor).WithDescription("Get current instructor courses.");
+        course.MapGet("instructor", HandleGetInstructor).RequireAuthorization("IsInstructor");
+        course.MapGet("instructor/{courseId}", HandleGetOwnedCourse).RequireAuthorization("IsInstructor");
         course.MapGet("explore", HandleGetExplore).WithDescription("Get explore page info.");
         course.MapGet("", HandleQuery).WithDescription("Query for courses.");
         course.MapGet("recent", HandleGetRecent).WithDescription("Get recently accessed courses.");
 
         course.MapGet("{courseId}/modules", HandleGetModules);
-        course.MapPost("{courseId}/modules", HandleCreateModule);
 
-        course.MapPost("", HandleCreate).RequireAuthorization("IsInstructor");
-        course.MapPatch("{courseId}", HandleUpdate);
-        course.MapDelete("{courseId}", HandleDelete);
+        course.MapPost("", HandleCreate).RequireAuthorization("IsInstructor").WithCourseFormLimits()
+            .AddEndpointFilter(AntiforgeryEndpoints.ValidateMutationAsync);
+        course.MapPatch("{courseId}", HandleUpdate).RequireAuthorization("IsInstructor").WithCourseFormLimits()
+            .AddEndpointFilter(AntiforgeryEndpoints.ValidateMutationAsync);
 
-        course.MapPost("{courseId}/publish", HandlePublish);
-        course.MapPost("{courseId}/unpublish", HandleUnpublish);
+        course.MapPost("{courseId}/publish", (string courseId, SqidsEncoder<long> sqids, ICourseService service, CancellationToken ct) =>
+            SetPublication(courseId, true, sqids, service, ct))
+            .RequireAuthorization("IsInstructor").AddEndpointFilter(AntiforgeryEndpoints.ValidateMutationAsync);
+        course.MapPost("{courseId}/unpublish", (string courseId, SqidsEncoder<long> sqids, ICourseService service, CancellationToken ct) =>
+            SetPublication(courseId, false, sqids, service, ct))
+            .RequireAuthorization("IsInstructor").AddEndpointFilter(AntiforgeryEndpoints.ValidateMutationAsync);
     }
 
     private static async
@@ -60,14 +65,36 @@ public static class CourseEndpoints
         => TypedResults.Ok(
             await courseService.GetStudentCoursesAsync(page, ct));
 
-    private static async
-        Task<Ok<PaginatedResponse<InstructorCourseResponse>>>
-        HandleGetInstructor(
-            [AsParameters] PageRequest page,
-            ICourseService courseService,
-            CancellationToken ct)
-        => TypedResults.Ok(
-            await courseService.GetInstructorCoursesAsync(page, ct));
+    private static async Task<IResult> HandleGetInstructor(
+        string? pageNumber, string? pageSize, string? isPublished, string? title,
+        ICourseService courseService, CancellationToken ct)
+    {
+        if (!PageRequest.TryCreate(pageNumber, pageSize, out var page) ||
+            title?.Length > CourseMetadata.MaxTitleLength || title?.Contains('\0') == true)
+            return TypedResults.BadRequest();
+
+        bool? publication = null;
+        if (isPublished is not null)
+        {
+            if (!bool.TryParse(isPublished, out var parsed))
+                return TypedResults.BadRequest();
+            publication = parsed;
+        }
+
+        return TypedResults.Ok(await courseService.GetInstructorCoursesAsync(page, publication, title?.Trim(), ct));
+    }
+
+    private static async Task<IResult> HandleGetOwnedCourse(
+        string courseId, SqidsEncoder<long> sqids, ICourseService service, HttpContext context, CancellationToken ct)
+    {
+        var decoded = sqids.Decode(courseId);
+        if (decoded.Count != 1)
+            return TypedResults.BadRequest();
+
+        context.Response.Headers.CacheControl = "private, no-store";
+        var course = await service.GetOwnedCourseAsync(decoded[0], ct);
+        return course is null ? TypedResults.NotFound() : TypedResults.Ok(course);
+    }
 
     private static async
         Task<Ok<ExploreCourseResponse>>
@@ -99,141 +126,85 @@ public static class CourseEndpoints
         return result is not null ? TypedResults.Ok(result) : TypedResults.NotFound();
     }
 
-    private static async
-        Task<Results<Ok<ModuleSetResponse>, BadRequest>>
-        HandleCreateModule(
-            string courseId,
-            [FromBody] ModuleSetRequest request,
-            SqidsEncoder<long> sqidsEncoder,
-            IModuleService moduleService)
+    private static async Task<IResult> HandleCreate(
+        [FromForm] CourseForm form, HttpContext context, ICourseService service, CancellationToken ct)
     {
-        var decoded = sqidsEncoder.Decode(courseId);
-        if (decoded.Count != 1)
-            return TypedResults.BadRequest();
+        if (context.Request.Form.Files.Count > 0)
+            return TypedResults.BadRequest(UnsupportedImage);
 
-        return TypedResults.Ok(
-            await moduleService.CreateModuleAsync(decoded[0], request));
-    }
+        var title = form.Title?.Trim() ?? "";
+        var error = CourseMetadata.Validate(title, form.Description);
+        if (error is not null)
+            return TypedResults.BadRequest(error);
 
-    private static async
-        Task<IResult>
-        HandleCreate(
-            [FromForm] CourseCreateRequest request,
-            ICourseService courseService,
-            HttpContext context,
-            IAntiforgery antiforgery,
-            CancellationToken ct)
-    {
         try
         {
-            await antiforgery.ValidateRequestAsync(context);
+            return TypedResults.Ok(await service.CreateCourseAsync(title, form.Description, ct));
         }
-        catch (AntiforgeryValidationException)
+        catch (DbUpdateException ex) when (IsDuplicateTitle(ex))
         {
-            return TypedResults.BadRequest("Antiforgery validation failed.");
+            return TypedResults.Conflict(DuplicateTitle);
         }
-
-        return TypedResults.Ok(
-        await courseService.CreateCourseAsync(request, ct));
     }
 
-    private static async
-        Task<IResult>
-        HandleUpdate(
-            string courseId,
-            [FromForm] CoursePatchRequest request,
-            SqidsEncoder<long> sqidsEncoder,
-            HttpContext context,
-            IAntiforgery antiforgery,
-            ICourseAuthorization auth,
-            ICourseService courseService,
-            CancellationToken ct)
+    private static async Task<IResult> HandleUpdate(
+        string courseId, [FromForm] CourseForm form, HttpContext context,
+        SqidsEncoder<long> sqids, ICourseService service, CancellationToken ct)
     {
+        var decoded = sqids.Decode(courseId);
+        if (decoded.Count != 1)
+            return TypedResults.BadRequest();
+
+        if (context.Request.Form.Files.Count > 0)
+            return TypedResults.BadRequest(UnsupportedImage);
+
+        var title = context.Request.Form.ContainsKey("title") ? form.Title?.Trim() ?? "" : null;
+        var description = context.Request.Form.ContainsKey("description") ? form.Description ?? "" : null;
+        var error = CourseMetadata.Validate(title, description);
+        if (error is not null)
+            return TypedResults.BadRequest(error);
+        if (title is null && description is null && form.EnrollmentOpen is null)
+            return TypedResults.BadRequest(new Error("course.no_changes", "Supply at least one course field to update."));
+        if (form.EnrollmentOpen is not null && (title is not null || description is not null))
+            return TypedResults.BadRequest(new Error("course.separate_enrollment", "Save enrollment availability separately from course details."));
+
         try
         {
-            await antiforgery.ValidateRequestAsync(context);
+            var course = await service.UpdateCourseAsync(decoded[0], new CoursePatchRequest(title, description, form.EnrollmentOpen), ct);
+            return course is null ? TypedResults.NotFound() : TypedResults.Ok(course);
         }
-        catch (AntiforgeryValidationException)
+        catch (DbUpdateException ex) when (IsDuplicateTitle(ex))
         {
-            return TypedResults.BadRequest("Antiforgery validation failed.");
+            return TypedResults.Conflict(DuplicateTitle);
         }
-
-        var decoded = sqidsEncoder.Decode(courseId);
-        if (decoded.Count != 1)
-            return TypedResults.BadRequest();
-
-        var course = await courseService.GetAsync(decoded[0], ct);
-        if (course is null || !await auth.IsCourseOwnerAsync(course))
-            return TypedResults.NotFound();
-
-        var result = await courseService.UpdateCourseAsync(course, request, ct);
-        return result is not null
-            ? TypedResults.Ok(result)
-            : TypedResults.NotFound();
     }
 
-    private static async
-        Task<Results<Ok, NotFound, BadRequest>>
-        HandleDelete(
-            string courseId,
-            SqidsEncoder<long> sqidsEncoder,
-            ICourseAuthorization auth,
-            ICourseService courseService,
-            CancellationToken ct)
+    private static async Task<IResult> SetPublication(
+        string courseId, bool published, SqidsEncoder<long> sqids, ICourseService service, CancellationToken ct)
     {
-        var decoded = sqidsEncoder.Decode(courseId);
+        var decoded = sqids.Decode(courseId);
         if (decoded.Count != 1)
             return TypedResults.BadRequest();
 
-        var course = await courseService.GetAsync(decoded[0], ct);
-        if (course is null || !await auth.IsCourseOwnerAsync(course))
-            return TypedResults.NotFound();
-
-        await courseService.DeleteCourseAsync(course, ct);
-        return TypedResults.Ok();
+        var course = await service.SetCoursePublishStatusAsync(decoded[0], published, ct);
+        return course is null ? TypedResults.NotFound() : TypedResults.Ok(course);
     }
 
-    private static async
-        Task<Results<Ok, NotFound, BadRequest>>
-        HandlePublish(
-            string courseId,
-            SqidsEncoder<long> sqidsEncoder,
-            ICourseAuthorization auth,
-            ICourseService courseService,
-            CancellationToken ct)
+    private static RouteHandlerBuilder WithCourseFormLimits(this RouteHandlerBuilder route)
     {
-        var decoded = sqidsEncoder.Decode(courseId);
-        if (decoded.Count != 1)
-            return TypedResults.BadRequest();
-
-        var course = await courseService.GetAsync(decoded[0], ct);
-        if (course is null || !await auth.IsCourseOwnerAsync(course))
-            return TypedResults.NotFound();
-
-        await courseService.SetCoursePublishStatusAsync(course, true, ct);
-        return TypedResults.Ok();
+        const int bodyLimit = 64 * 1024;
+        return route.WithMetadata(new RequestSizeLimitAttribute(bodyLimit),
+            new RequestFormLimitsAttribute { MultipartBodyLengthLimit = bodyLimit, ValueLengthLimit = bodyLimit });
     }
 
-    private static async
-        Task<Results<Ok, NotFound, BadRequest, UnauthorizedHttpResult>>
-        HandleUnpublish(
-            string courseId,
-            SqidsEncoder<long> sqidsEncoder,
-            ICourseAuthorization auth,
-            ICourseService courseService,
-            CancellationToken ct)
+    private static readonly Error UnsupportedImage = new("course.image_deferred", "Course image uploads are unavailable.");
+    private static readonly Error DuplicateTitle = new("course.duplicate_title", "You already have a course with this title.");
+
+    private static bool IsDuplicateTitle(DbUpdateException ex) => ex.InnerException is PostgresException
     {
-        var decoded = sqidsEncoder.Decode(courseId);
-        if (decoded.Count != 1)
-            return TypedResults.BadRequest();
-
-        var course = await courseService.GetAsync(decoded[0], ct);
-        if (course is null || !await auth.IsCourseOwnerAsync(course))
-            return TypedResults.NotFound();
-
-        await courseService.SetCoursePublishStatusAsync(course, false, ct);
-        return TypedResults.Ok();
-    }
+        SqlState: PostgresErrorCodes.UniqueViolation,
+        ConstraintName: "ix_courses_instructor_id_title"
+    };
 
     private static async
         Task<IResult>

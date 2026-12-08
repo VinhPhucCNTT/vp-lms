@@ -20,6 +20,30 @@ namespace Backend.Api.Tests.Integration;
 public sealed class CodingProblemParticipationTests(WorkspaceApiFactory api)
 {
     [Fact]
+    public async Task CoursePublicationControlsAccessToExistingCodingSubmissionWithoutChangingIt()
+    {
+        await using var data = await CreateFixtureAsync();
+        using var owner = await data.Workspace.LoginAsync(data.Workspace.Owner);
+        using var student = await data.Workspace.LoginAsync(data.Workspace.Student);
+        var token = await InstructorCourseManagementTests.CsrfAsync(owner);
+        var before = await InstructorCourseManagementTests.ReadAsync<JsonElement>(student.GetAsync(data.OwnResult));
+        await InstructorCourseManagementTests.ExpectAsync(InstructorCourseManagementTests.SendAsync(
+            owner, HttpMethod.Post, data.Workspace.CourseUrl + "/unpublish", token), HttpStatusCode.OK);
+        await ExpectAsync(HttpStatusCode.NotFound, student.GetAsync(data.Detail));
+        await ExpectAsync(HttpStatusCode.NotFound, student.GetAsync(data.OwnResult));
+
+        await InstructorCourseManagementTests.ExpectAsync(InstructorCourseManagementTests.SendAsync(
+            owner, HttpMethod.Post, data.Workspace.CourseUrl + "/publish", token), HttpStatusCode.OK);
+        await ExpectAsync(HttpStatusCode.OK, student.GetAsync(data.Detail));
+        var restored = await InstructorCourseManagementTests.ReadAsync<JsonElement>(student.GetAsync(data.OwnResult));
+        Assert.Equal(before.GetRawText(), restored.GetRawText());
+        await using var db = await api.OpenDbAsync();
+        var row = await db.ProblemSubmissions.SingleAsync(s => s.Id == data.Submission.Id);
+        Assert.Equal(data.Submission.Status, row.Status);
+        Assert.Equal(data.Submission.SubmittedCode, row.SubmittedCode);
+    }
+
+    [Fact]
     public async Task EnrolledStudentReadsOnlyVisibleExamplesAndTrustedProfiles()
     {
         await using var data = await CreateFixtureAsync();

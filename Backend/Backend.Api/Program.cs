@@ -240,7 +240,6 @@ app.AddAntiforgeryEndpoints();
 app.AddCourseEndpoints();
 app.AddEnrollmentEndpoints();
 app.AddModuleEndpoints();
-app.AddActivityEndpoints();
 app.AddLessonEndpoints();
 app.AddAssignmentEndpoints();
 app.AddFileEndpoints();

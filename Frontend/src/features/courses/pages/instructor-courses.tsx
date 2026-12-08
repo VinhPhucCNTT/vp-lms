@@ -1,197 +1,112 @@
-import * as React from "react";
-import { PlusIcon, SearchIcon, UsersIcon, } from "lucide-react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useState } from "react";
+import { SearchIcon, UsersIcon } from "lucide-react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
 import { PageHeader } from "@/shared/components/page-header";
 import { useApi } from "@/lib/use-api";
+import { getToken } from "@/lib/api-client";
 import { LoadingState, ErrorState, EmptyState } from "@/shared/components/api-states";
-import { courseApi, CourseSetResponse, InstructorCourseResponse } from "@/features/courses/api/course-api";
-import { PaginatedResponse } from "@/shared/types";
+import { courseApi } from "../api/course-api";
 import { CourseCreateDialog } from "../components/course-create-dialog";
+import { useInstructorReviewSession } from "../hooks/use-instructor-review-session";
+
+type Filter = "all" | "published" | "draft";
+const PAGE_SIZE = 9;
 
 export function InstructorCourses() {
-    const { data: courses, loading, error, reload } = useApi<PaginatedResponse<InstructorCourseResponse>>(() => courseApi.getInstructorCourses());
-    const [search, setSearch] = React.useState("");
-    const [showCreate, setShowCreate] = React.useState(false);
-    // const [createError, setCreateError] = React.useState<string | null>(null);
-    // const [creating, setCreating] = React.useState(false);
-    const [searchParams, setSearchParams] = useSearchParams();
+  const token = useInstructorReviewSession();
+  return token ? <OwnedCourses key={token} token={token} /> : <p>Sign in as an instructor to manage courses.</p>;
+}
 
-    React.useEffect(() => {
-        setShowCreate(searchParams.get("action") === "create");
-    }, [searchParams]);
+function OwnedCourses({ token }: { token: string }) {
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
+  const [page, setPage] = useState(1);
+  const [revision, setRevision] = useState(0);
+  const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
 
-    const filtered = React.useMemo(() => {
-        if (!courses) return [];
-        let list = courses.data;
-        if (search.trim()) {
-            const q = search.toLowerCase();
-            list = list.filter((c) => c.info.title.toLowerCase().includes(q));
-        }
-        return list;
-    }, [courses, search]);
+  return (
+    <div className="space-y-6">
+      <PageHeader title="My Courses" description="Courses you have created and manage"
+        breadcrumbs={[{ label: "Dashboard", href: "/instructor" }, { label: "My Courses" }]}
+        actions={<CourseCreateDialog token={token} open={params.get("action") === "create"}
+          onOpenChange={(open) => setParams((previous) => {
+            const next = new URLSearchParams(previous);
+            if (open) next.set("action", "create");
+            else next.delete("action");
+            return next;
+          }, { replace: true })}
+          onCreated={(course) => navigate(`/instructor/courses/${encodeURIComponent(course.id)}`, { replace: true, state: { courseCreated: course.id } })}
+          onReconciled={() => { setPage(1); setRevision((value) => value + 1); }} />}
+      />
+      <div className="relative max-w-md">
+        <SearchIcon className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
+        <Input className="pl-9" aria-label="Search course titles" placeholder="Search course titles..." maxLength={200}
+          value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} />
+      </div>
+      <Tabs value={filter} onValueChange={(value) => { setFilter(value as Filter); setPage(1); }}>
+        <TabsList aria-label="Course publication">
+          <TabsTrigger value="all">All</TabsTrigger>
+          <TabsTrigger value="published">Published</TabsTrigger>
+          <TabsTrigger value="draft">Unpublished</TabsTrigger>
+        </TabsList>
+        <TabsContent value={filter} className="space-y-4">
+          <CourseResults key={JSON.stringify([search.trim(), filter, page, revision])} token={token}
+            search={search.trim()} filter={filter} page={page} onPageChange={setPage} />
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
 
-    const published = filtered.filter((c) => c.isPublished === true);
-    const unpublished = filtered.filter((c) => c.isPublished === false);
+function CourseResults({ token, search, filter, page, onPageChange }: {
+  token: string; search: string; filter: Filter; page: number; onPageChange: (page: number) => void;
+}) {
+  const { data, loading, error, reload } = useApi((signal) =>
+    courseApi.getInstructorCourses(page, PAGE_SIZE, search, filter === "all" ? undefined : filter === "published", signal));
+  if (getToken() !== token) return null;
+  if (loading) return <LoadingState label="Loading your courses..." />;
+  if (error) return <ErrorState message={error} onRetry={reload} />;
+  const pages = Math.max(1, Math.ceil((data?.maxCount ?? 0) / PAGE_SIZE));
 
-    // async function handleCreate() {
-    //     setCreating(true);
-    //     setSearchParams({ action: "create" });
-    //     setCreateError(null);
-    //     try {
-    //         await courseApi.createCourse(form);
-    //         setForm({ title: "", description: null, enrollmentOpen: true, backgroundFile: null });
-    //         setShowCreate(false);
-    //         reload();
-    //     } catch (err: unknown) {
-    //         setCreateError(err instanceof Error ? err.message : "Unable to create course.");
-    //     } finally {
-    //         setCreating(false);
-    //     }
-    // }
-
-    async function onCreating() {
-        setSearchParams({ action: "create" });
-    }
-
-    async function onCreated(response: CourseSetResponse) {
-        setSearchParams({});
-        console.log(response);
-        reload();
-    }
-
-    if (loading) return <LoadingState label="Loading your courses..." />;
-    if (error) return <ErrorState message={error} onRetry={reload} />;
-
-    function CourseRow({ course }: { course: InstructorCourseResponse }) {
-        return (
-            <Card className="group">
-                <CardHeader className="pb-2">
-                    <div className="flex items-start justify-between gap-4">
-                        <div className="space-y-1 min-w-0">
-                            <div className="flex items-center gap-2">
-                                {/* <Badge variant="outline" className="text-xs shrink-0">{course.code}</Badge> */}
-                                {/* <Badge variant={course.status === "published" ? "success" : "secondary"} className="text-xs shrink-0">{course.status}</Badge> */}
-                            </div>
-                            <h3 className="font-semibold leading-tight">{course.info.title}</h3>
-                        </div>
-                    </div>
-                    <p className="text-sm text-muted-foreground line-clamp-2">{course.info.description}</p>
-                </CardHeader>
-                <CardContent className="pb-2">
-                    <div className="flex items-center gap-4 text-xs text-muted-foreground">
-                        <div className="flex items-center gap-1">
-                            <UsersIcon className="size-3" />
-                            <span>{course.info.enrollmentCount} students</span>
-                        </div>
-                        {/* <div className="flex items-center gap-1"> */}
-                        {/*     <LayersIcon className="size-3" /> */}
-                        {/*     <span>{course.credits ?? "—"} credits</span> */}
-                        {/* </div> */}
-                        {/* <div className="flex items-center gap-1"> */}
-                        {/*     <BookOpenIcon className="size-3" /> */}
-                        {/*     <span>{course.department ?? "—"}</span> */}
-                        {/* </div> */}
-                    </div>
-                </CardContent>
-                <CardFooter className="pt-2 border-t">
-                    <div className="flex items-center gap-2 ml-auto">
-                        {/* {course.status === "draft" && ( */}
-                        {/*     <Button size="sm" variant="default">Publish</Button> */}
-                        {/* )} */}
-                        {/* <Button size="sm" variant="outline">Edit</Button> */}
-                        <Button size="sm" variant="secondary" asChild>
-                            <Link to={`/instructor/courses/${course.info.id}`}>View Course</Link>
-                        </Button>
-                    </div>
-                </CardFooter>
-            </Card>
-        );
-    }
-
-    return (
-        <div className="space-y-6">
-            <PageHeader
-                title="My Courses"
-                description="Courses you have created and manage"
-                breadcrumbs={[{ label: "Dashboard", href: "/instructor" }, { label: "My Courses" }]}
-                actions={
-                    <CourseCreateDialog
-                        onCreating={() => onCreating()}
-                        onCreated={(response) => onCreated(response)}
-                    />
-                }
-            />
-
-            {/* {showCreate && ( */}
-            {/*     <Card> */}
-            {/*         <CardHeader><h2 className="font-semibold">Create Course</h2></CardHeader> */}
-            {/*         <CardContent> */}
-            {/*             <form onSubmit={handleCreate} className="grid gap-4 sm:grid-cols-2"> */}
-            {/*                 <Input placeholder="Course title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} required /> */}
-            {/*                 <Textarea className="sm:col-span-2" placeholder="Description (optional)" value={form.description ?? ""} onChange={(e) => setForm({ ...form, description: e.target.value })} /> */}
-            {/*                 {createError && <p className="sm:col-span-2 text-sm text-destructive">{createError}</p>} */}
-            {/*                 <div className="sm:col-span-2 flex justify-end gap-2"> */}
-            {/*                     <Button type="button" variant="outline" onClick={() => setShowCreate(false)}>Cancel</Button> */}
-            {/*                     <Button type="submit" disabled={creating}>{creating ? "Creating..." : "Create Course"}</Button> */}
-            {/*                 </div> */}
-            {/*             </form> */}
-            {/*         </CardContent> */}
-            {/*     </Card> */}
-            {/* )} */}
-
-            <div className="flex items-center gap-4">
-                <div className="relative flex-1 max-w-md">
-                    <SearchIcon className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
-                    <Input
-                        placeholder="Search courses..."
-                        value={search}
-                        onChange={(e) => setSearch(e.target.value)}
-                        className="pl-9"
-                    />
+  return (
+    <>
+      {!data?.data.length ? <EmptyState message="No courses found." /> : (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {data.data.map(({ info, isPublished }) => (
+            <Card key={info.id}>
+              <CardHeader className="pb-2">
+                <h3 className="font-semibold">{info.title}</h3>
+                <div className="flex flex-wrap gap-2">
+                  <Badge variant="secondary">{isPublished ? "Published" : "Unpublished"}</Badge>
+                  <Badge variant="outline">Enrollment {info.enrollmentOpen ? "open" : "closed"}</Badge>
                 </div>
-            </div>
-
-            <Tabs defaultValue="all">
-                <TabsList>
-                    <TabsTrigger value="all">All ({filtered.length})</TabsTrigger>
-                    <TabsTrigger value="published">Published ({published.length})</TabsTrigger>
-                    <TabsTrigger value="draft">Unpublished ({unpublished.length})</TabsTrigger>
-                </TabsList>
-
-                <TabsContent value="all" className="mt-6">
-                    {filtered.length === 0 ? (
-                        <EmptyState message="No courses found." />
-                    ) : (
-                        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                            {filtered.map((c) => <CourseRow key={c.info.id} course={c} />)}
-                        </div>
-                    )}
-                </TabsContent>
-
-                <TabsContent value="published" className="mt-6">
-                    {published.length === 0 ? (
-                        <EmptyState message="No published courses." />
-                    ) : (
-                        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                            {published.map((c) => <CourseRow key={c.info.id} course={c} />)}
-                        </div>
-                    )}
-                </TabsContent>
-
-                <TabsContent value="unpublished" className="mt-6">
-                    {unpublished.length === 0 ? (
-                        <EmptyState message="No unpublished courses." />
-                    ) : (
-                        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                            {unpublished.map((c) => <CourseRow key={c.info.id} course={c} />)}
-                        </div>
-                    )}
-                </TabsContent>
-            </Tabs>
+                <p className="text-sm text-muted-foreground line-clamp-2">{info.description}</p>
+              </CardHeader>
+              <CardContent className="flex items-center gap-2 text-xs text-muted-foreground">
+                <UsersIcon className="size-3" />{info.enrollmentCount} students
+              </CardContent>
+              <CardFooter className="justify-end border-t pt-2">
+                <Button size="sm" variant="secondary" asChild>
+                  <Link to={`/instructor/courses/${encodeURIComponent(info.id)}`}>View Course</Link>
+                </Button>
+              </CardFooter>
+            </Card>
+          ))}
         </div>
-    );
+      )}
+      {(pages > 1 || page > 1) && (
+        <div className="flex items-center justify-center gap-3">
+          <Button size="sm" variant="outline" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>Previous</Button>
+          <span className="text-sm">Page {page} of {pages}</span>
+          <Button size="sm" variant="outline" disabled={page >= pages} onClick={() => onPageChange(page + 1)}>Next</Button>
+        </div>
+      )}
+    </>
+  );
 }

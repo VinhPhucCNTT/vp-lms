@@ -15,12 +15,6 @@ public static class ModuleEndpoints
 
         module.MapGet("{moduleId}/activities", HandleGetActivities).RequireAuthorization();
 
-        module.MapPut("{moduleId}", HandleUpdate).RequireAuthorization();
-        module.MapDelete("{moduleId}", HandleDelete).RequireAuthorization();
-
-        module.MapPost("publish/{moduleId}", HandlePublish).RequireAuthorization();
-        module.MapPost("unpublish/{moduleId}", HandleUnpublish).RequireAuthorization();
-        module.MapPost("reorder/{moduleId}", HandleReorder).RequireAuthorization();
     }
 
     private static async
@@ -40,7 +34,6 @@ public static class ModuleEndpoints
         var result = await activityService.GetPublishedActivitiesAsync(decoded[0], page, ct);
         return result is not null ? TypedResults.Ok(result) : TypedResults.NotFound();
     }
-
 
     private static async
         Task<Results<Ok<ModuleSetResponse>, NotFound, BadRequest, UnauthorizedHttpResult>>
