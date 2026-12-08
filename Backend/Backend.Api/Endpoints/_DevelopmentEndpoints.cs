@@ -2,7 +2,7 @@ using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
 using Backend.Api.Services.Users;
 using Microsoft.AspNetCore.Http.HttpResults;
-using Microsoft.AspNetCore.Mvc;
+using Sqids;
 
 namespace Backend.Api.Endpoints;
 
@@ -14,6 +14,7 @@ public static class DevelopmentOnlyEndpoints
 
         dev.MapGet("users", HandleGetUsers);
         dev.MapGet("current-date-utc", () => TypedResults.Ok(DateTime.UtcNow));
+        dev.MapGet("decode-sqid/{sqid}", HandleDecodeSqid);
     }
 
     private static async Task<Ok<PaginatedResponse<UserResponse>>> HandleGetUsers(
@@ -21,5 +22,16 @@ public static class DevelopmentOnlyEndpoints
     {
         var results = await userService.QueryUsersAsync(query);
         return TypedResults.Ok(results);
+    }
+
+    private static async Task<IResult> HandleDecodeSqid(
+        string sqid,
+        SqidsEncoder<long> sqidsEncoder)
+    {
+        var decoded = sqidsEncoder.Decode(sqid);
+        if (decoded.Count != 1)
+            return TypedResults.BadRequest();
+
+        return TypedResults.Ok(decoded);
     }
 }

@@ -1,3 +1,4 @@
+using Backend.Api.Core.Authorization;
 using Backend.Api.Core.Helpers;
 using Backend.Api.Core.Types;
 using Backend.Api.Services.Common;
@@ -94,9 +95,8 @@ public class DashboardService(
             .CountAsync(ct);
 
         var assignmentIds = await GetInstructorActivityIdsAsync(db, ActivityType.Assignment, currentUserId, ct);
-        var pendingSubmissions = db.AssignmentSubmissions
-            .AsNoTracking()
-            .Where(s => assignmentIds.Contains(s.AssignmentId) && s.Grade == null);
+        var pendingSubmissions = InstructorSubmissionAccess.Query(db, currentUserId)
+            .AsNoTracking().Where(s => s.Grade == null);
         var pendingAssign = await pendingSubmissions
             .Select(s => s.AssignmentId)
             .Distinct()

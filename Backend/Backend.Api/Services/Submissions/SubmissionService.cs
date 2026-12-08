@@ -23,7 +23,9 @@ public interface ISubmissionService
 
     public Task<Result<SubmissionDetailResponse>> GetOwnDetailAsync(long activityId, CancellationToken ct = default);
 
-    public Task<PaginatedResponse<SubmissionResponse>> GetInstructorAllAsync(PageRequest page, CancellationToken ct = default);
+    public Task<PaginatedResponse<InstructorSubmissionSummary>> GetInstructorAllAsync(PageRequest page, string? status, CancellationToken ct = default);
+
+    public Task<InstructorSubmissionDetail?> GetInstructorDetailAsync(long submissionId, CancellationToken ct = default);
 
     public Task<PaginatedResponse<SubmissionResponse>> GetGradedAsync(long activityId, PageRequest page, CancellationToken ct = default);
 
@@ -37,8 +39,6 @@ public interface ISubmissionService
         CancellationToken ct);
 
     public Task<bool> RemoveAsync(long activityId, CancellationToken ct = default);
-
-    public Task<List<SubmissionResponse>> GetInstructorUngradedAsync(int count, CancellationToken ct = default);
 
     public Task<List<SubmissionResponse>> GetStudentPendingAsync(int count, CancellationToken ct = default);
 }
@@ -105,28 +105,65 @@ public class SubmissionService(
         return Result.Success(await LoadSubmissionDetailAsync(db, assignment, submission, userId, ct));
     }
 
-    public async Task<PaginatedResponse<SubmissionResponse>> GetInstructorAllAsync(PageRequest page, CancellationToken ct = default)
+    public async Task<PaginatedResponse<InstructorSubmissionSummary>> GetInstructorAllAsync(
+        PageRequest page, string? status, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var currentUserId = _currentUserService.UserId;
+        var submissions = InstructorSubmissionAccess.Query(db, _currentUserService.UserId).AsNoTracking();
+        submissions = status switch
+        {
+            "submitted" => submissions.Where(s => s.Grade == null),
+            "graded" => submissions.Where(s => s.Grade != null),
+            _ => submissions
+        };
 
-        var submissions = db.Assignments
-            .AsNoTracking()
-            .Where(a => a.Activity.Module.Course.InstructorId == currentUserId)
-            .Select(a => a.Submissions);
-
-        var list = await submissions
+        var rows = await submissions.OrderByDescending(s => s.SubmittedOn).ThenByDescending(s => s.Id)
             .Skip((page.PageNumber - 1) * page.PageSize)
             .Take(page.PageSize)
-            .Select(s => _mapper.Map<SubmissionResponse>(s))
+            .Select(s => new InstructorRow(s.Id, s.UserId, s.User.FirstName, s.User.LastName,
+                s.Assignment.Activity.Module.CourseId, s.Assignment.Activity.Module.Course.Title,
+                s.Assignment.Activity.ModuleId, s.Assignment.ActivityId, s.AssignmentId,
+                s.Assignment.Activity.Title, s.SubmittedOn!.Value, s.Grade != null))
             .ToListAsync(ct);
 
-        return new PaginatedResponse<SubmissionResponse>(
-            page.PageNumber,
-            page.PageSize,
-            await submissions.CountAsync(ct),
-            list);
+        return new(page.PageNumber, page.PageSize, await submissions.CountAsync(ct), rows.ConvertAll(ToInstructorSummary));
     }
+
+    public async Task<InstructorSubmissionDetail?> GetInstructorDetailAsync(long submissionId, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var instructorId = _currentUserService.UserId;
+        var detail = await InstructorSubmissionAccess.Query(db, instructorId).AsNoTracking()
+            .Where(s => s.Id == submissionId)
+            .Select(s => new
+            {
+                Row = new InstructorRow(s.Id, s.UserId, s.User.FirstName, s.User.LastName,
+                    s.Assignment.Activity.Module.CourseId, s.Assignment.Activity.Module.Course.Title,
+                    s.Assignment.Activity.ModuleId, s.Assignment.ActivityId, s.AssignmentId,
+                    s.Assignment.Activity.Title, s.SubmittedOn!.Value, s.Grade != null),
+                s.SubmissionText,
+                Score = s.Grade == null ? (decimal?)null : s.Grade.Score,
+                Feedback = s.Grade == null ? null : s.Grade.FeedbackText,
+                Files = s.Files.Where(f => !f.File.IsDeleted && f.File.UserId == s.UserId)
+                    .OrderBy(f => f.OrderIndex).ThenBy(f => f.Id)
+                    .Select(f => new { f.FileId, f.File.OriginalFileName, f.File.ContentType, f.File.SizeInBytes })
+                    .ToArray()
+            }).SingleOrDefaultAsync(ct);
+
+        return detail is null ? null : new InstructorSubmissionDetail(ToInstructorSummary(detail.Row),
+            detail.SubmissionText, detail.Score, detail.Feedback, detail.Files.Select(f =>
+                new InstructorSubmissionFile(_sqidsEncoder.Encode(f.FileId), f.OriginalFileName, f.ContentType, f.SizeInBytes)).ToArray());
+    }
+
+    private record InstructorRow(long Id, long StudentId, string FirstName, string LastName, long CourseId,
+        string CourseTitle, long ModuleId, long ActivityId, long AssignmentId, string AssignmentTitle,
+        DateTime SubmittedOn, bool IsGraded);
+
+    private InstructorSubmissionSummary ToInstructorSummary(InstructorRow row) => new(
+        _sqidsEncoder.Encode(row.Id), _sqidsEncoder.Encode(row.StudentId), $"{row.FirstName} {row.LastName}",
+        _sqidsEncoder.Encode(row.CourseId), row.CourseTitle, _sqidsEncoder.Encode(row.ModuleId),
+        _sqidsEncoder.Encode(row.ActivityId), _sqidsEncoder.Encode(row.AssignmentId), row.AssignmentTitle,
+        row.SubmittedOn, row.IsGraded ? "graded" : "submitted");
 
     // NOTE: Probably don't need this?
     // public async Task<SubmissionDetailResponse?> GetByUserIdAsync(long activityId, long userId, CancellationToken ct = default)
@@ -334,27 +371,6 @@ public class SubmissionService(
             _fileService.RemoveStoredFile(file);
 
         return true;
-    }
-
-    public async Task<List<SubmissionResponse>> GetInstructorUngradedAsync(
-        int count,
-        CancellationToken ct = default)
-    {
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var currentUserId = _currentUserService.UserId;
-
-        var assignmentIds = await _dashboardService.GetInstructorActivityIdsAsync(db, ActivityType.Assignment, currentUserId, ct);
-        var submissions = db.AssignmentSubmissions
-            .AsNoTracking()
-            .OrderByDescending(s => s.UpdatedAt)
-            .Where(s => assignmentIds.Contains(s.AssignmentId) && s.Grade == null);
-
-        if (count > 0) // TODO: implement validation (count cannot be too high)
-            submissions = submissions.Take(count);
-
-        return await submissions
-            .Select(s => _mapper.Map<SubmissionResponse>(s))
-            .ToListAsync(ct);
     }
 
     public async Task<List<SubmissionResponse>> GetStudentPendingAsync(

@@ -176,7 +176,7 @@ export const api = {
     get: <T>(path: string, opts?: Omit<RequestOptions, "method" | "body">) =>
         request<T>(path, { ...opts, method: "GET" }),
 
-    getBlob: async (path: string) => (await requestResponse(path)).blob(),
+    getBlob: async (path: string, opts?: Pick<RequestOptions, "signal">) => (await requestResponse(path, opts)).blob(),
 
     post: <T>(path: string, body?: unknown, opts?: Omit<RequestOptions, "method" | "body">) =>
         request<T>(path, { ...opts, method: "POST", body }),

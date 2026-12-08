@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { api } from "@/lib/api-client";
-import { PaginatedResponse } from "@/shared/types";
 
 //// REQUESTS
 
@@ -61,15 +60,6 @@ export interface InstructorStatsResponse {
     gradedThisWeek: number;
 }
 
-export interface PendingSubmissionDto {
-  id: string;
-  studentName: string;
-  assignmentTitle: string;
-  courseCode: string;
-  submittedAt: string;
-  urgent: boolean;
-}
-
 export interface AnnouncementDto {
   id: string;
   title: string;
@@ -90,24 +80,36 @@ export interface GradebookStudentDto {
   percentage: number;
 }
 
-export interface SubmissionDetailDto {
-  id: string;
-  userId: string;
-  problemId?: string;
-  assignmentId?: string;
-  type: string;
-  content: string;
-  language?: string;
-  verdict: string;
-  score?: number;
-  maxScore?: number;
-  feedback?: string;
-  executionTime?: number;
-  memoryUsed?: number;
-  submittedAt: string;
-  student: { id: string; name: string; email: string };
-  course: { code: string; title: string };
+export type InstructorSubmissionStatus = "submitted" | "graded";
+export type InstructorSubmissionFilter = "all" | InstructorSubmissionStatus;
+
+export interface InstructorSubmissionSummary {
+  submissionId: string;
+  studentId: string;
+  studentName: string;
+  courseId: string;
+  courseTitle: string;
+  moduleId: string;
+  activityId: string;
+  assignmentId: string;
   assignmentTitle: string;
+  submittedOn: string;
+  status: InstructorSubmissionStatus;
+}
+
+export interface InstructorSubmissionPage {
+  pageNumber: number;
+  pageSize: number;
+  maxCount: number;
+  data: InstructorSubmissionSummary[];
+}
+
+export interface InstructorSubmissionDetail {
+  submission: InstructorSubmissionSummary;
+  submissionText: string | null;
+  score: number | null;
+  feedbackText: string | null;
+  files: Pick<FileResponse, "id" | "originalFileName" | "contentType" | "sizeInBytes">[];
 }
 
 export const instructorApi = {
@@ -115,8 +117,8 @@ export const instructorApi = {
         return api.get<InstructorStatsResponse>("/api/dashboard/instructor");
     },
 
-    async getPendingSubmissions(): Promise<SubmissionResponse[]> {
-        return api.get<SubmissionResponse[]>("/api/assignment-submission/pending/instructor");
+    async getPendingSubmissions(): Promise<InstructorSubmissionSummary[]> {
+        return api.get<InstructorSubmissionSummary[]>("/api/assignment-submission/pending/instructor");
     },
 
     // TODO: Implement
@@ -142,19 +144,17 @@ export const instructorApi = {
       return api.get<GradebookStudentDto[]>(`/api/instructor/gradebook/${courseId}`);
     },
 
-    async getAllSubmissions(): Promise<PaginatedResponse<SubmissionResponse>> {
-        return api.get<PaginatedResponse<SubmissionResponse>>("/api/assignment-submission/instructor");
+    async getAllSubmissions(pageNumber: number, status: InstructorSubmissionFilter): Promise<InstructorSubmissionPage> {
+        const query = new URLSearchParams({ pageNumber: String(pageNumber) });
+        if (status !== "all") query.set("status", status);
+        return api.get<InstructorSubmissionPage>(`/api/assignment-submission/instructor?${query}`);
     },
 
-    async gradeSubmission(submissionId: string, grade: number, feedback: string): Promise<void> {
-        await api.post(`/api/instructor/submissions/${submissionId}/grade`, { grade, feedback });
+    async getSubmission(submissionId: string): Promise<InstructorSubmissionDetail> {
+        return api.get<InstructorSubmissionDetail>(`/api/assignment-submission/${encodeURIComponent(submissionId)}`);
     },
 
-    async addGrade(submissionId: string, request: AssignmentGradeRequest): Promise<AssignmentGradeResponse> {
-        return api.post<AssignmentGradeResponse>(`/api/assignment-submission/${submissionId}/grade`, request);
+    downloadSubmissionFile(submissionId: string, fileId: string, signal: AbortSignal): Promise<Blob> {
+        return api.getBlob(`/api/assignment-submission/${encodeURIComponent(submissionId)}/files/${encodeURIComponent(fileId)}`, { signal });
     },
-
-    async updateGrade(submissionId: string, request: AssignmentGradeRequest): Promise<AssignmentGradeResponse> {
-        return api.put<AssignmentGradeResponse>(`/api/assignment-submission/${submissionId}/grade`, request);
-    }
 };

@@ -1,4 +1,4 @@
-import { UsersIcon, BookOpenIcon, FileTextIcon, BarChart3Icon, ClipboardCheckIcon } from "lucide-react";
+import { UsersIcon, BookOpenIcon, FileTextIcon, BarChart3Icon } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -8,16 +8,23 @@ import { PageHeader } from "@/shared/components/page-header";
 import { LoadingState, ErrorState } from "@/shared/components/api-states";
 import { useApi } from "@/lib/use-api";
 import { useAuth } from "@/features/auth/auth-context";
-import { instructorApi, type InstructorStatsResponse, type PendingSubmissionDto } from "@/features/courses/api/instructor-api";
-import { courseApi } from "@/features/courses/api/course-api";
+import { instructorApi, type InstructorStatsResponse } from "@/features/courses/api/instructor-api";
+import { useInstructorReviewSession } from "@/features/courses/hooks/use-instructor-review-session";
+import { getToken } from "@/lib/api-client";
 import type { Course } from "@/types";
 
 export function InstructorDashboard() {
+  const token = useInstructorReviewSession();
+  return token ? <Dashboard key={token} token={token} /> : <ErrorState message="Sign in again to view the dashboard." />;
+}
+
+function Dashboard({ token }: { token: string }) {
   const { user } = useAuth();
   const { data: stats, loading, error, reload } = useApi<InstructorStatsResponse>(() => instructorApi.getStats());
-  const { data: pendingSubs } = useApi<PendingSubmissionDto[]>(() => instructorApi.getPendingSubmissions());
+  const pending = useApi(() => instructorApi.getPendingSubmissions());
   const { data: recentCourses } = useApi<Course[]>(() => instructorApi.getRecentCourses());
 
+  if (getToken() !== token) return <ErrorState message="Sign in again to view the dashboard." />;
   if (loading) return <LoadingState label="Loading dashboard..." />;
   if (error) return <ErrorState message={error} onRetry={reload} />;
   if (!stats) return null;
@@ -64,20 +71,28 @@ export function InstructorDashboard() {
               </div>
             </CardHeader>
             <CardContent className="space-y-3">
-              {(!pendingSubs || pendingSubs.length === 0) && (
+              {pending.loading && <LoadingState label="Loading pending submissions…" />}
+              {pending.error && <ErrorState message={pending.error} onRetry={pending.reload} />}
+              {!pending.loading && !pending.error && pending.data?.length === 0 && (
                 <p className="text-sm text-muted-foreground text-center py-4">No pending submissions.</p>
               )}
-              {pendingSubs?.map((item) => (
-                <div key={item.id} className="flex items-center justify-between p-3 rounded-lg border bg-card">
+              {!pending.loading && !pending.error && pending.data?.map((item) => (
+                <div key={item.submissionId} className="flex items-center justify-between gap-3 p-3 rounded-lg border bg-card">
                   <div className="space-y-1">
                     <p className="font-medium text-sm">{item.studentName}</p>
                     <p className="text-sm text-muted-foreground">{item.assignmentTitle}</p>
                     <div className="flex items-center gap-2">
-                      <Badge variant="outline" className="text-xs">{item.courseCode}</Badge>
-                      <span className="text-xs text-muted-foreground">{item.submittedAt}</span>
+                      <Badge variant="outline" className="text-xs">{item.courseTitle}</Badge>
+                      <time className="text-xs text-muted-foreground" dateTime={item.submittedOn}>
+                        {new Date(item.submittedOn).toLocaleString()}
+                      </time>
                     </div>
                   </div>
-                  <Button size="sm" variant={item.urgent ? "default" : "outline"}>Grade</Button>
+                  <Button asChild size="sm" variant="outline">
+                    <Link to={{ pathname: "/instructor/submissions", search: new URLSearchParams({ submission: item.submissionId }).toString() }}>
+                      Review
+                    </Link>
+                  </Button>
                 </div>
               ))}
             </CardContent>

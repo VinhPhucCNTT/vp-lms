@@ -25,13 +25,7 @@ public static class AssignmentEndpoints
         assignment.MapPost("{activityId}/submit", HandleSubmit).RequireAuthorization("IsStudent");
         assignment.MapDelete("{activityId}/submit", HandleRemoveSelfSubmit).RequireAuthorization("IsStudent");
 
-        assignment.MapGet("{activityId}/grades/instructor", HandleGetGrades).RequireAuthorization();
-        assignment.MapGet("{activityId}/grades/", HandleGetGrades).RequireAuthorization();
-
         assignment.MapGet("{activityId}/submission/student-self", HandleGetOwnSubmit).RequireAuthorization("IsStudent");
-        assignment.MapGet("{activityId}/submission/instructor-list", HandleGetSubmissions).RequireAuthorization("IsInstructor");
-        assignment.MapGet("{activityId}/submission/instructor-graded", HandleGetGraded).RequireAuthorization("IsInstructor");
-        assignment.MapGet("{activityId}/submission/instructor-ungraded", HandleGetUngraded).RequireAuthorization();
 
         assignment.MapPost("{activityId}/set-publish", HandleSetPublish).RequireAuthorization("IsInstructor");
     }

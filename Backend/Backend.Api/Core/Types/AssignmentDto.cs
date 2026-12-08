@@ -67,6 +67,30 @@ public record SubmissionResponse(
     string UserId
 );
 
+public record InstructorSubmissionSummary(
+    string SubmissionId,
+    string StudentId,
+    string StudentName,
+    string CourseId,
+    string CourseTitle,
+    string ModuleId,
+    string ActivityId,
+    string AssignmentId,
+    string AssignmentTitle,
+    DateTime SubmittedOn,
+    string Status
+);
+
+public record InstructorSubmissionDetail(
+    InstructorSubmissionSummary Submission,
+    string? SubmissionText,
+    decimal? Score,
+    string? FeedbackText,
+    InstructorSubmissionFile[] Files
+);
+
+public record InstructorSubmissionFile(string Id, string OriginalFileName, string ContentType, long SizeInBytes);
+
 public record AssignmentGradeRequest(
     decimal Score,
     string? FeedbackText

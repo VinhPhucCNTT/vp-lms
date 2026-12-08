@@ -28,6 +28,8 @@ public interface IFileService
 
     public Task<IResult?> GetFileAsync(long fileId, HttpContext context, CancellationToken ct = default);
 
+    public Task<IResult?> GetInstructorAttachmentAsync(long submissionId, long fileId, CancellationToken ct = default);
+
     public Task DeleteAsync(long fileId, CancellationToken ct = default);
 
     public Task<Stream> ReadAsync(string storagePath);
@@ -211,6 +213,22 @@ public class FileService(
                 return null;
         }
 
+        return OpenFileResult(file, path);
+    }
+
+    public async Task<IResult?> GetInstructorAttachmentAsync(long submissionId, long fileId, CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var file = await InstructorSubmissionAccess.Files(db, currentUser.UserId)
+            .AsNoTracking()
+            .Where(link => link.SubmissionId == submissionId && link.FileId == fileId)
+            .Select(link => link.File)
+            .FirstOrDefaultAsync(ct);
+        return file is null ? null : OpenFileResult(file, Path.GetFullPath(Path.Combine(_root, file.StoragePath.Replace('\\', '/'))));
+    }
+
+    private static IResult? OpenFileResult(FileAsset file, string path)
+    {
         try
         {
             var stream = File.OpenRead(path);
