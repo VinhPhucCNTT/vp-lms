@@ -1,6 +1,6 @@
 # VP-LMS architecture
 
-Accepted 9A implementation revision `c60b7edea07d218166fb80cbe95598dc8d28f790` · Documentation date 2026-12-08
+Accepted 9B implementation revision `b0df8ec14b9cf2d95b4d2ee8d3244bf99cc522df` · Documentation date 2026-12-08
 
 ## Stack and ownership
 
@@ -26,11 +26,13 @@ Accepted 9A implementation revision `c60b7edea07d218166fb80cbe95598dc8d28f790` �
 - Assessment password management checks the intended role and course ownership through the assessment's actual activity and module, including live drafts. Password changes and removal require antiforgery. The API stores salted Argon2id hashes and exposes only `passwordRequired` as credential information. Start and password-change requests share a fixed-window limit of 20 per authenticated account per minute per API instance. This limits guessing bursts from one account on one instance. Slow guessing and coordinated load remain possible.
 - Apply `20261130200809_AssessmentPasswordHash` and run the [credential conversion procedure](../../PROJECT_STATUS.md#milestone-7c1-verification-and-rollout) with older API instances stopped. Older binaries can misread converted assessments as unprotected. The migration blocks downgrade while hashes exist.
 
-## Instructor assignment review
+## Instructor assignment review and grading
 
 `SubmissionEndpoints` maps the global paginated list, pending queue, exact submission detail and submission-scoped file download under `/api/assignment-submission`. `InstructorSubmissionAccess` checks actual course ownership through the live assignment, Assignment activity, module and course, and requires a live finalized submission from a live student. Owners retain historical review access through live unpublished content and after closure or enrollment removal. The instructor policy admits Instructor and Admin roles, with the same owner check for both.
 
-Detail reads expose submitted text, minimal file metadata and any existing grade and feedback. `GET /api/assignment-submission/{submissionId}/files/{fileId}` verifies the live attachment association and matching student ownership before returning the binary file result. The read routes use `Cache-Control: private, no-store`. The generic file endpoint retains its student and public-image rules. The retired legacy routes return 404 and grade POST and PUT remain unavailable until 9B. 9A required no migration. [9A contracts and verification](../../PROJECT_STATUS.md#milestone-9a-verification-and-acceptance)
+Detail reads expose submitted text, minimal file metadata and any existing grade and feedback. `GET /api/assignment-submission/{submissionId}/files/{fileId}` verifies the live attachment association and matching student ownership before returning the binary file result. The read routes use `Cache-Control: private, no-store`. The generic file endpoint retains its student and public-image rules. [9A contracts and verification](../../PROJECT_STATUS.md#milestone-9a-verification-and-acceptance)
+
+`POST /api/assignment-submission/{submissionId}/grade` creates a grade and returns 409 if one already exists. `PUT` on the same path corrects an existing grade and returns 404 if it is missing. Both enforce antiforgery and the 9A ownership and finalized-submission rules. `AssignmentGradeService` rechecks eligibility after taking the activity/student transaction lock also used by submit, upload and self-delete. A committed deletion blocks grading, and a committed grade blocks self-delete. Grade GET and DELETE remain unmapped and return 405. Other retired legacy routes remain unavailable. The student’s own-submission read serves the persisted score and feedback to both assignment detail views under existing student authorization. 9B required no migration. [9B contracts and verification](../../PROJECT_STATUS.md#milestone-9b-verification-and-acceptance)
 
 ## Coding judge
 
@@ -56,7 +58,9 @@ Detail reads expose submitted text, minimal file metadata and any existing grade
 
 The accepted 8B frontend passed the Vite production build with 96 existing TypeScript diagnostics. 8B verification included controlled client and browser checks, live two-host browser submissions, independent API and PostgreSQL checks, and final operator manual acceptance. [8B verification](../../PROJECT_STATUS.md#milestone-8b2-and-8b3-verification)
 
-9A passed 198 database-free tests with three opt-in Docker skips, 182 guarded PostgreSQL tests, the backend Release build and the Vite production build. The frontend baseline is 90 TypeScript diagnostics. Live browser checks and operator manual acceptance verified the instructor review workflow. [9A verification](../../PROJECT_STATUS.md#milestone-9a-verification-and-acceptance)
+9A passed 198 database-free tests with three opt-in Docker skips, 182 guarded PostgreSQL tests, the backend Release build and the Vite production build. Live browser checks and operator manual acceptance verified the instructor review workflow. [9A verification](../../PROJECT_STATUS.md#milestone-9a-verification-and-acceptance)
+
+9B passed 212 database-free tests with three opt-in Docker skips, 188 guarded PostgreSQL tests, the backend Release build and the Vite production build. The frontend baseline remains 90 diagnostics. Live browser and operator checks verified grading, correction and student grade retrieval. [9B verification](../../PROJECT_STATUS.md#milestone-9b-verification-and-acceptance)
 
 ## OpenAPI export
 
