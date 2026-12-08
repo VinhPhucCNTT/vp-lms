@@ -1,6 +1,8 @@
 using Backend.Api.Core.Common;
+using Backend.Api.Core.Types;
 using Backend.Api.Services.Content;
 using Backend.Api.Services.Submissions;
+using Microsoft.AspNetCore.Antiforgery;
 using Sqids;
 
 namespace Backend.Api.Endpoints;
@@ -15,10 +17,58 @@ public static class SubmissionEndpoints
         submissions.MapGet("pending/instructor", HandleGetInstructorUngraded);
         submissions.MapGet("{submissionId}", HandleGetById);
         submissions.MapGet("{submissionId}/files/{fileId}", HandleGetAttachment);
+        var grading = submissions.MapGroup("{submissionId}/grade").AddEndpointFilter(ValidateAntiforgeryAsync);
+        grading.MapPost("", HandleCreateGrade);
+        grading.MapPut("", HandleCorrectGrade);
 
         // Reserve the retired literal so it cannot be interpreted as a submission ID.
         route.MapGet("/api/assignment-submission/student-self-grades", () => TypedResults.NotFound())
             .AllowAnonymous().ExcludeFromDescription();
+    }
+
+    private static async ValueTask<object?> ValidateAntiforgeryAsync(
+        EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    {
+        var antiforgery = context.HttpContext.RequestServices.GetRequiredService<IAntiforgery>();
+        try
+        {
+            await antiforgery.ValidateRequestAsync(context.HttpContext);
+        }
+        catch (AntiforgeryValidationException)
+        {
+            return TypedResults.BadRequest(new Error("antiforgery.invalid", "Antiforgery validation failed."));
+        }
+
+        return await next(context);
+    }
+
+    private static Task<IResult> HandleCreateGrade(string submissionId, AssignmentGradeRequest request,
+        SqidsEncoder<long> sqids, IAssignmentGradeService grades, HttpContext context, CancellationToken ct) =>
+        SaveGradeAsync(submissionId, request, sqids, grades.GradeAsync, context, ct);
+
+    private static Task<IResult> HandleCorrectGrade(string submissionId, AssignmentGradeRequest request,
+        SqidsEncoder<long> sqids, IAssignmentGradeService grades, HttpContext context, CancellationToken ct) =>
+        SaveGradeAsync(submissionId, request, sqids, grades.UpdateAsync, context, ct);
+
+    private static async Task<IResult> SaveGradeAsync(string submissionId, AssignmentGradeRequest request,
+        SqidsEncoder<long> sqids, Func<long, AssignmentGradeRequest, CancellationToken, Task<Result<AssignmentGradeResponse>>> save,
+        HttpContext context, CancellationToken ct)
+    {
+        context.Response.Headers.CacheControl = "private, no-store";
+        var decoded = sqids.Decode(submissionId);
+        if (decoded.Count != 1)
+            return TypedResults.BadRequest(new Error("grade.invalid_submission_id", "Invalid submission ID."));
+
+        var result = await save(decoded[0], request, ct);
+        if (result.IsSuccess)
+            return TypedResults.Ok(result.Value);
+
+        return result.Error!.Code switch
+        {
+            "notfound" => TypedResults.NotFound(result.Error),
+            "conflict" => TypedResults.Conflict(result.Error),
+            _ => TypedResults.BadRequest(result.Error)
+        };
     }
 
     private static async Task<IResult> HandleGetInstructorAll(

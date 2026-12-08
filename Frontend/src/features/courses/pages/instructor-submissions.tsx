@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -7,10 +7,12 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   instructorApi,
+  subscribeToAssignmentGrades,
   type InstructorSubmissionDetail,
   type InstructorSubmissionFilter,
   type InstructorSubmissionStatus,
 } from "@/features/courses/api/instructor-api";
+import { AssignmentGradeForm } from "@/features/courses/components/assignment-grade-form";
 import { useInstructorReviewSession } from "@/features/courses/hooks/use-instructor-review-session";
 import { ApiError, getToken } from "@/lib/api-client";
 import { useApi } from "@/lib/use-api";
@@ -88,6 +90,7 @@ function SubmissionList({ token, status, page, onPageChange, onReview }: {
   onReview: (id: string) => void;
 }) {
   const { data, loading, error, reload } = useApi(() => instructorApi.getAllSubmissions(page, status));
+  useEffect(() => subscribeToAssignmentGrades(reload), [reload]);
   if (token !== getToken()) return <SessionUnavailable />;
   if (loading) return <LoadingState label="Loading submissions…" />;
   if (error) return <ErrorState message={error} onRetry={reload} />;
@@ -128,7 +131,7 @@ function SubmissionList({ token, status, page, onPageChange, onReview }: {
 }
 
 function SubmissionReview({ token, submissionId }: { token: string; submissionId: string }) {
-  const { data, loading, error, reload } = useApi(async () => {
+  const review = useApi(async () => {
     try {
       const result = await instructorApi.getSubmission(submissionId);
       return result.submission.submissionId === submissionId ? result : null;
@@ -137,6 +140,8 @@ function SubmissionReview({ token, submissionId }: { token: string; submissionId
       throw err;
     }
   });
+  const [refreshedDetail, setRefreshedDetail] = useState<InstructorSubmissionDetail | null>(null);
+  const data = refreshedDetail ?? review.data;
   const [downloading, setDownloading] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const activeDownload = useRef<AbortController | null>(null);
@@ -172,8 +177,8 @@ function SubmissionReview({ token, submissionId }: { token: string; submissionId
   }
 
   if (token !== getToken()) return <SessionUnavailable />;
-  if (loading) return <LoadingState label="Loading submission…" />;
-  if (error) return <ErrorState message={error} onRetry={reload} />;
+  if (review.loading) return <LoadingState label="Loading submission…" />;
+  if (review.error) return <ErrorState message={review.error} onRetry={review.reload} />;
   if (!data) return <EmptyState message="This submission is unavailable." />;
 
   return (
@@ -204,17 +209,7 @@ function SubmissionReview({ token, submissionId }: { token: string; submissionId
           </Button>
         ))}
       </section>
-      {(data.score !== null || data.feedbackText) && (
-        <section className="space-y-2 rounded-md border p-3">
-          {data.score !== null && <h3 className="text-sm font-medium">Grade {data.score}</h3>}
-          {data.feedbackText && (
-            <>
-              <h3 className="text-sm font-medium">Feedback</h3>
-              <p className="whitespace-pre-wrap break-words text-sm">{data.feedbackText}</p>
-            </>
-          )}
-        </section>
-      )}
+      <AssignmentGradeForm detail={data} token={token} onRefresh={setRefreshedDetail} />
     </div>
   );
 }

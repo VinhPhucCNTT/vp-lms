@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { UsersIcon, BookOpenIcon, FileTextIcon, BarChart3Icon } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -8,7 +9,7 @@ import { PageHeader } from "@/shared/components/page-header";
 import { LoadingState, ErrorState } from "@/shared/components/api-states";
 import { useApi } from "@/lib/use-api";
 import { useAuth } from "@/features/auth/auth-context";
-import { instructorApi, type InstructorStatsResponse } from "@/features/courses/api/instructor-api";
+import { instructorApi, subscribeToAssignmentGrades, type InstructorStatsResponse } from "@/features/courses/api/instructor-api";
 import { useInstructorReviewSession } from "@/features/courses/hooks/use-instructor-review-session";
 import { getToken } from "@/lib/api-client";
 import type { Course } from "@/types";
@@ -23,6 +24,12 @@ function Dashboard({ token }: { token: string }) {
   const { data: stats, loading, error, reload } = useApi<InstructorStatsResponse>(() => instructorApi.getStats());
   const pending = useApi(() => instructorApi.getPendingSubmissions());
   const { data: recentCourses } = useApi<Course[]>(() => instructorApi.getRecentCourses());
+
+  const reloadPending = pending.reload;
+  useEffect(() => subscribeToAssignmentGrades(() => {
+    reload();
+    reloadPending();
+  }), [reload, reloadPending]);
 
   if (getToken() !== token) return <ErrorState message="Sign in again to view the dashboard." />;
   if (loading) return <LoadingState label="Loading dashboard..." />;

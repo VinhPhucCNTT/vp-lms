@@ -223,7 +223,7 @@ public class SubmissionService(
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var userId = _currentUserService.UserId;
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-        await LockSubmissionAsync(db, activityId, userId, ct);
+        await AssignmentSubmissionLock.AcquireAsync(db, activityId, userId, ct);
         var assignment = await GetStudentAssignmentAsync(db, activityId, ct);
         if (assignment is null)
             return Result<SubmissionDetailResponse>.Failure(ResultError.NotFound, "Assignment not found");
@@ -272,7 +272,7 @@ public class SubmissionService(
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var userId = _currentUserService.UserId;
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-        await LockSubmissionAsync(db, activityId, userId, ct);
+        await AssignmentSubmissionLock.AcquireAsync(db, activityId, userId, ct);
 
         var assignment = await GetStudentAssignmentAsync(db, activityId, ct);
         if (assignment is null)
@@ -341,7 +341,7 @@ public class SubmissionService(
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var userId = _currentUserService.UserId;
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-        await LockSubmissionAsync(db, activityId, userId, ct);
+        await AssignmentSubmissionLock.AcquireAsync(db, activityId, userId, ct);
 
         var assignment = await GetStudentAssignmentAsync(db, activityId, ct);
         if (assignment is null)
@@ -392,13 +392,6 @@ public class SubmissionService(
         return await submissions
             .Select(s => _mapper.Map<SubmissionResponse>(s))
             .ToListAsync(ct);
-    }
-
-    // Lock before reading submission state, including when no draft row exists yet.
-    private static Task LockSubmissionAsync(AppDbContext db, long activityId, long userId, CancellationToken ct)
-    {
-        var key = FormattableString.Invariant($"vp-lms:assignment:{activityId}:{userId}");
-        return db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))", ct);
     }
 
     private static AssignmentSubmission AddDraft(AppDbContext db, long assignmentId, long userId)

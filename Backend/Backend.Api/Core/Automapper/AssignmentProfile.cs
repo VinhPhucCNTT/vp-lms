@@ -20,13 +20,6 @@ public class AssignmentProfile : Profile
                 o => o.ConvertUsing<SqidConverter, long>(x => x.UserId))
             .DisableCtorValidation();
 
-        // CreateMap<AssignmentGrade, AssignmentGradeResponse>()
-        //     .MapSqidId()
-        //     .ForMember(
-        //         d => d.SubmissionId,
-        //         o => o.ConvertUsing<SqidConverter, long>(x => x.SubmissionId))
-        //     .ForMember(
-        //         d => d.GraderId,
-        //         o => o.ConvertUsing<SqidConverter, long>(x => x.GraderId));
+        CreateMap<AssignmentGrade, AssignmentGradeResponse>();
     }
 }

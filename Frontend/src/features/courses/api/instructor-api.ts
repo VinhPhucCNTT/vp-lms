@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { api } from "@/lib/api-client";
+import { api, getToken } from "@/lib/api-client";
 
 //// REQUESTS
 
@@ -112,6 +112,17 @@ export interface InstructorSubmissionDetail {
   files: Pick<FileResponse, "id" | "originalFileName" | "contentType" | "sizeInBytes">[];
 }
 
+const gradeListeners = new Set<() => void>();
+
+export function subscribeToAssignmentGrades(listener: () => void) {
+    gradeListeners.add(listener);
+    return () => { gradeListeners.delete(listener); };
+}
+
+export function refreshAssignmentGradeLists(token: string) {
+    if (getToken() === token) gradeListeners.forEach((listener) => listener());
+}
+
 export const instructorApi = {
     async getStats(): Promise<InstructorStatsResponse> {
         return api.get<InstructorStatsResponse>("/api/dashboard/instructor");
@@ -152,6 +163,11 @@ export const instructorApi = {
 
     async getSubmission(submissionId: string): Promise<InstructorSubmissionDetail> {
         return api.get<InstructorSubmissionDetail>(`/api/assignment-submission/${encodeURIComponent(submissionId)}`);
+    },
+
+    saveAssignmentGrade(submissionId: string, request: AssignmentGradeRequest, correct: boolean) {
+        const path = `/api/assignment-submission/${encodeURIComponent(submissionId)}/grade`;
+        return correct ? api.put<AssignmentGradeResponse>(path, request) : api.post<AssignmentGradeResponse>(path, request);
     },
 
     downloadSubmissionFile(submissionId: string, fileId: string, signal: AbortSignal): Promise<Blob> {

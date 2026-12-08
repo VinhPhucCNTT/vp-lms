@@ -276,7 +276,7 @@ export function StudentAssignmentPanel({ activityId, inWorkspace = false }: {
 
             {(submission.score !== null || submission.feedbackText) && (
               <div className="rounded-lg border border-success/30 bg-success/5 p-4 space-y-1">
-                {submission.score !== null && <p className="font-medium">Grade: {submission.score}</p>}
+                {submission.score !== null && <p className="font-medium">Grade {submission.score} / 100</p>}
                 {submission.feedbackText && <p className="text-sm whitespace-pre-wrap">{submission.feedbackText}</p>}
               </div>
             )}

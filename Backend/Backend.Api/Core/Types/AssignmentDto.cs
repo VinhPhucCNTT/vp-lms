@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Backend.Persistence.Entities.Content;
 
 namespace Backend.Api.Core.Types;
@@ -92,7 +93,7 @@ public record InstructorSubmissionDetail(
 public record InstructorSubmissionFile(string Id, string OriginalFileName, string ContentType, long SizeInBytes);
 
 public record AssignmentGradeRequest(
-    decimal Score,
+    JsonElement Score,
     string? FeedbackText
 );
 

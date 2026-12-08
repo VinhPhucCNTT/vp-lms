@@ -265,22 +265,14 @@ public sealed class InstructorSubmissionReviewTests(WorkspaceApiFactory api)
         var gradeId = submission.Grade.Id;
         using var owner = await fixture.LoginAsync(fixture.Owner);
         using var student = await fixture.LoginAsync(fixture.Student);
-        using var unrelated = await fixture.LoginAsync(fixture.OtherInstructor);
         var gradeUrl = DetailUrl(submission) + "/grade";
         var activityUrl = $"/api/assignment/{api.Encode(fixture.SecondActivity.Id)}";
 
-        foreach (var (client, method, url) in new[]
-        {
-            (owner, HttpMethod.Post, DetailUrl(pending) + "/grade"),
-            (unrelated, HttpMethod.Put, gradeUrl),
-            (student, HttpMethod.Delete, gradeUrl),
-        })
-        {
-            using var response = await SendWithTokenAsync(client, method, url,
-                method == HttpMethod.Delete ? null : JsonContent.Create(new AssignmentGradeRequest(12, "Changed")));
-            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
-        }
-        foreach (var url in new[] { gradeUrl, Root + "/student-self-grades", Root + "/pending/student",
+        using var deletion = await SendWithTokenAsync(student, HttpMethod.Delete, gradeUrl, null);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, deletion.StatusCode);
+        await AssertStatusAsync(student, gradeUrl, HttpStatusCode.MethodNotAllowed);
+        await AssertStatusAsync(owner, gradeUrl, HttpStatusCode.MethodNotAllowed);
+        foreach (var url in new[] { Root + "/student-self-grades", Root + "/pending/student",
             activityUrl + "/grades/instructor", activityUrl + "/grades/",
             activityUrl + "/submission/instructor-list", activityUrl + "/submission/instructor-graded",
             activityUrl + "/submission/instructor-ungraded" })
