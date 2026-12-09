@@ -1,6 +1,6 @@
 # VP-LMS architecture
 
-Accepted 10A implementation revision `4e8747150e55f9d9655b3badcf32d5425798ae2d` · Documentation date 2026-12-09
+Accepted 10B implementation revision `64eeabb43e9af9635c106f3f62927fbefdee6f79` · Documentation date 2026-12-09
 
 ## Stack and ownership
 
@@ -33,11 +33,17 @@ Accepted 10A implementation revision `4e8747150e55f9d9655b3badcf32d5425798ae2d` 
 - `POST /api/course/{courseId}/publish` and `POST /api/course/{courseId}/unpublish` set the desired publication state independently and safely on repeat. Writes return persisted course state. Management uses the Instructor/Admin role policy plus actual ownership of the live course. Course mutations and `POST /api/enrollment/enroll/{courseId}` validate antiforgery.
 - Explore includes published courses without a department. The student course list represents an unpublished enrolled course as `{unavailable: {id}}`. Dashboard work counts use student access rules and workspace and activity reads still enforce publication. [10A verification](../../PROJECT_STATUS.md#milestone-10a-verification-and-acceptance)
 
-### Routes unmapped in 10A
+## Instructor module management
+
+- `GET /api/course/instructor/{courseId}/modules` returns live modules, including drafts, paged by order and ID with publication state. An optional exact `creationOperationId` filter applies before pagination and supports side-effect-free recovery. The existing student module contract is preserved.
+- `POST /api/course/{courseId}/modules` requires a non-empty UUID, creates an unpublished module, and assigns order on the server. `PUT /api/module/{moduleId}` edits metadata only. Titles are trimmed and require 1–200 characters, and descriptions allow up to 10,000 characters. Null or empty description clears it.
+- `POST /api/module/publish/{moduleId}` and `POST /api/module/unpublish/{moduleId}` set publication independently of the course. Repeat writes return persisted state. All management routes require Instructor/Admin policy and actual ownership of a live course. Module writes also require a live module where applicable, and all four mutations validate antiforgery.
+- Apply `20261209075051_ModuleCreationIdentity` before running 10B. A course-scoped PostgreSQL transaction lock serializes append and UUID resolution. An equivalent replay returns the current module, while changed input or a reserved deleted UUID returns HTTP 409. [10B verification](../../PROJECT_STATUS.md#milestone-10b-verification-and-acceptance)
+
+### Routes still unmapped after 10B
 
 | Disposition | Operations |
 | --- | --- |
-| Pending secure restoration in 10B | `POST /api/course/{courseId}/modules`, `PUT /api/module/{moduleId}`, `POST /api/module/publish/{moduleId}`, `POST /api/module/unpublish/{moduleId}` |
 | Pending secure restoration in 10C | `POST /api/lesson/{moduleId}`, `PUT /api/lesson/{activityId}`, `POST /api/lesson/{activityId}/set-publish` |
 | Deferred deletion and reordering | `DELETE /api/course/{courseId}`, `DELETE /api/module/{moduleId}`, `POST /api/module/reorder/{moduleId}`, `DELETE /api/activity/{activityId}`, `POST /api/activity/{activityId}/reorder` |
 | Deferred progress | `GET /api/activity/{activityId}/progress`, `POST /api/activity/{activityId}/complete` |

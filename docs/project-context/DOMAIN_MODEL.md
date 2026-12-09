@@ -1,6 +1,6 @@
 # VP-LMS domain model
 
-Accepted 10A implementation revision `4e8747150e55f9d9655b3badcf32d5425798ae2d` · Documentation date 2026-12-09
+Accepted 10B implementation revision `64eeabb43e9af9635c106f3f62927fbefdee6f79` · Documentation date 2026-12-09
 
 The persistence model lives in `Backend/Backend.Persistence/Entities/`. EF mappings live in `Data/Configurations/` within that project. Business rules below are scoped to the named implementations.
 
@@ -53,3 +53,9 @@ Scope: source review of the main model and key service paths. Constraints descri
 - Course ownership comes from the authenticated caller. New courses are unpublished and closed. Publication and enrollment availability are independent persisted fields. Unpublication preserves enrollment, descendants and activity history. Closing enrollment alone preserves eligible student access.
 - The existing partial unique index covers live titles per instructor. Metadata edits preserve image associations. New image uploads, replacement and department selection are deferred. No migration was needed.
 - Unpublished enrolled courses expose only their Sqid in the unavailable summary. Assessment deadlines continue while unpublished and are handled through request-driven expiry when authorized access resumes. [10A verification](../../PROJECT_STATUS.md#milestone-10a-verification-and-acceptance)
+
+## Instructor module lifecycle
+
+- The 10B migration adds nullable creation UUID and immutable normalized-input fingerprint columns without backfill. The unique course/UUID index applies wherever the UUID is non-null, including soft-deleted rows. The live course/order index stays in place and module titles can repeat.
+- Under a course-scoped transaction advisory lock, creation rechecks live ownership and resolves any existing UUID before allocation. New modules append after the maximum live order including drafts, starting at zero for an empty course. The row, UUID and fingerprint commit together. At most one module commits per course and operation ID.
+- Module unpublication interrupts student access while preserving descendant flags and participation records. Assessment deadlines continue. Republication restores otherwise eligible access, subject to parent course publication. Historical instructor assignment review remains available. [10B verification](../../PROJECT_STATUS.md#milestone-10b-verification-and-acceptance)

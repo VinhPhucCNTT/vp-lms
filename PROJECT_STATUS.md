@@ -28,7 +28,7 @@ Milestone 8A.1 (Secure Coding Problem Foundation) is accepted. Milestone **8A.2 
 
 **Milestone 10 — Instructor Course, Module and Lesson Publishing** is in progress. **10A — Instructor Course Management** is implemented, verified, manually accepted and committed at `4e8747150e55f9d9655b3badcf32d5425798ae2d`.
 
-The proposed next checkpoint is **Milestone 10B — Instructor Module Management**. It covers secure restoration of supported module mutations, instructor listing with publication state, creation and editing, server-assigned serialized append ordering, independent publication, actual course-owner and live-parent checks, antiforgery, and backend validation. It must preserve the accepted student workspace and course management. Module deletion, manual reordering and lesson authoring remain deferred.
+**Milestone 10B — Instructor Module Management** is implemented, verified and manually accepted at `64eeabb43e9af9635c106f3f62927fbefdee6f79`. Milestone 10 remains in progress. **10C — Instructor Lesson Management** is the next checkpoint and has not started.
 
 ## Completed and verified
 
@@ -289,6 +289,15 @@ Accepted implementation revision `4e8747150e55f9d9655b3badcf32d5425798ae2d`.
 - **Lifecycle and limits.** Enrollment checks eligibility at admission. A request that already passed the check may finish after closure or unpublication. Unpublication interrupts student access while preserving enrollments, descendant flags and participation history. Assessment deadlines continue and expiry is processed on an authorized request after access returns. Guarded tests verified restored assignment drafts, historical grades and coding records, and owner access to historical review during unpublication. Unavailable summaries omit protected draft metadata. Existing images are preserved. New uploads, replacement, department selection, and unrelated enrollment roster and administration authorization are deferred. Course title uniqueness prevented the duplicate row in the observed replay. Module and lesson creation will need separate consideration because their titles have no equivalent uniqueness constraint.
 - No migration was required. Judge execution stayed disabled and Gate C was not used. [API contracts and route containment](docs/project-context/ARCHITECTURE.md#instructor-course-management)
 
+## Milestone 10B verification and acceptance
+
+Accepted implementation revision `64eeabb43e9af9635c106f3f62927fbefdee6f79`.
+
+- **Automated verification.** 221 database-free and 211 guarded PostgreSQL tests passed, with three opt-in Docker skips. Backend Release and Vite production builds passed. TypeScript remained at 88 existing diagnostics with identical text after accounting for line positions. Fresh and upgrade migration verification passed, and EF reported no pending model changes. Existing build warnings remain.
+- **Publication regressions.** Guarded tests exercised browsing and direct access across lessons, assignments, assessments and coding problems. They verified preservation and restoration of eligible participation records, assessment deadlines, descendant flags and historical instructor assignment review. Judge execution stayed disabled.
+- **Controlled response loss.** One browser submit produced two POST arrivals with the same UUID when the connection closed before headers. The truncated-body case produced one POST arrival. Independent PostgreSQL queries confirmed one persisted row per operation. Exact GET recovery and explicit same-ID replay returned the corresponding module identities. The guarantee is at most one committed module per course and operation ID. HTTP delivery and replies can be repeated or lost.
+- **Operator acceptance.** The operator applied the module creation identity migration successfully. Two modules with equal titles and distinct descriptions appended in order and started unpublished. Edits and description clearing persisted after reload. The unpublication warning, interruption of enrolled-student access and restoration on republication passed. DevTools Offline verified the unconfirmed state, same-tab pending restoration and the block on ordinary creation until resolution. Explicit retry succeeded when connectivity returned. The Offline test establishes network-failure recovery. Evidence for committed-response loss and transport replay comes from the controlled relay.
+- **Recovery limits.** Same-tab reload recovery depends on available session storage and a retained operation identity. Closed tabs, other devices and lost identities fall outside the recovery contract. Blocked session storage and the browser conflict-clearing path were reviewed in source and remain unexecuted browser checks. Storage failure falls back to memory and displays a reload warning. Conflicts retain the pending UUID and require explicit clearing before a fresh submission. These limits were accepted for the MVP.
 
 ## Current known issues
 
@@ -303,6 +312,8 @@ Accepted implementation revision `4e8747150e55f9d9655b3badcf32d5425798ae2d`.
 - Unsaved assessment drafts live in the open page. In-app links and browser unload can warn about unresolved edits. Same-document history navigation and abrupt termination can bypass those warnings.
 - Markdown fragment links such as `#overview` update the URL without scrolling to the heading. The cause is unconfirmed, and internal heading-anchor support is deferred.
 - Legacy lesson mutation routes are unmapped. Secure lesson mutation authorization is deferred to 10C.
+- The student course-list progress totals include live unpublished activities and activities under live unpublished modules. Student workspace and activity access use publication rules independently. Progress tracking remains deferred.
+- The instructor dashboard's **Graded this week** calculation filters out work under unpublished modules. Owner review and grading of historical finalized submissions remain available through live unpublished content. Dashboard aggregate corrections remain deferred.
 
 ## Deferred features
 
