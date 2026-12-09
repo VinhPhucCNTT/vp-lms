@@ -19,21 +19,30 @@ namespace Backend.Api.Tests.Integration;
 [Trait("Category", "Integration")]
 public sealed class CodingProblemParticipationTests(WorkspaceApiFactory api)
 {
-    [Fact]
-    public async Task CoursePublicationControlsAccessToExistingCodingSubmissionWithoutChangingIt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PublicationControlsAccessToExistingCodingSubmissionWithoutChangingIt(bool moduleOnly)
     {
         await using var data = await CreateFixtureAsync();
         using var owner = await data.Workspace.LoginAsync(data.Workspace.Owner);
         using var student = await data.Workspace.LoginAsync(data.Workspace.Student);
         var token = await InstructorCourseManagementTests.CsrfAsync(owner);
         var before = await InstructorCourseManagementTests.ReadAsync<JsonElement>(student.GetAsync(data.OwnResult));
-        await InstructorCourseManagementTests.ExpectAsync(InstructorCourseManagementTests.SendAsync(
-            owner, HttpMethod.Post, data.Workspace.CourseUrl + "/unpublish", token), HttpStatusCode.OK);
+        var moduleId = api.Encode(data.Workspace.MainModule.Id);
+        if (moduleOnly)
+            Assert.False((await InstructorModuleManagementTests.PublishAsync(owner, token, moduleId, false)).IsPublished);
+        else
+            await InstructorCourseManagementTests.ExpectAsync(InstructorCourseManagementTests.SendAsync(
+                owner, HttpMethod.Post, data.Workspace.CourseUrl + "/unpublish", token), HttpStatusCode.OK);
         await ExpectAsync(HttpStatusCode.NotFound, student.GetAsync(data.Detail));
         await ExpectAsync(HttpStatusCode.NotFound, student.GetAsync(data.OwnResult));
 
-        await InstructorCourseManagementTests.ExpectAsync(InstructorCourseManagementTests.SendAsync(
-            owner, HttpMethod.Post, data.Workspace.CourseUrl + "/publish", token), HttpStatusCode.OK);
+        if (moduleOnly)
+            Assert.True((await InstructorModuleManagementTests.PublishAsync(owner, token, moduleId, true)).IsPublished);
+        else
+            await InstructorCourseManagementTests.ExpectAsync(InstructorCourseManagementTests.SendAsync(
+                owner, HttpMethod.Post, data.Workspace.CourseUrl + "/publish", token), HttpStatusCode.OK);
         await ExpectAsync(HttpStatusCode.OK, student.GetAsync(data.Detail));
         var restored = await InstructorCourseManagementTests.ReadAsync<JsonElement>(student.GetAsync(data.OwnResult));
         Assert.Equal(before.GetRawText(), restored.GetRawText());

@@ -23,6 +23,13 @@ public class ModuleConfiguration : IEntityTypeConfiguration<CourseModule>
             .HasFilter("is_deleted = false")
             .IsUnique();
 
+        builder.Property(x => x.CreationFingerprint).HasMaxLength(64);
+
+        // A deleted module still reserves its creation operation ID.
+        builder.HasIndex(x => new { x.CourseId, x.CreationOperationId })
+            .HasFilter("creation_operation_id IS NOT NULL")
+            .IsUnique();
+
         builder.HasMany(x => x.Activities)
             .WithOne(r => r.Module)
             .HasForeignKey(r => r.ModuleId)

@@ -15,6 +15,31 @@ public sealed class AssignmentFileParticipationTests(WorkspaceApiFactory api)
 {
     private static readonly byte[] Payload = [0, 10, 128, 255];
 
+    [Fact]
+    public async Task ModulePublicationHidesAndRestoresDraftAttachment()
+    {
+        await using var data = new WorkspaceData(api);
+        await SeedAsync(data);
+        using var owner = await data.LoginAsync(data.Owner);
+        using var student = await data.LoginAsync(data.Student);
+        var assignment = AssignmentUrl(data);
+        using var upload = await UploadAsync(student, assignment, await TokenAsync(student), "Review.txt");
+        upload.EnsureSuccessStatusCode();
+        var attachment = (await upload.Content.ReadFromJsonAsync<AssignmentFileResponse>())!;
+        var file = FileUrl(attachment.FileInfo.Id);
+        var csrf = await TokenAsync(owner);
+        var module = api.Encode(data.MainModule.Id);
+
+        await InstructorModuleManagementTests.PublishAsync(owner, csrf, module, false);
+        await AssertNotFoundAsync(student, assignment + "/submission/student-self");
+        await AssertNotFoundAsync(student, file);
+        await InstructorModuleManagementTests.PublishAsync(owner, csrf, module, true);
+        var draft = await OwnAsync(student, assignment);
+        Assert.Equal("not-submitted", draft.Status);
+        Assert.Equal(attachment.FileInfo.Id, Assert.Single(draft.Files).Id);
+        Assert.Equal(Payload, await student.GetByteArrayAsync(file));
+    }
+
     [Theory]
     [InlineData(SubmissionType.File, null)]
     [InlineData(SubmissionType.Both, null)]

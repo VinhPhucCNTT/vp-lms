@@ -189,8 +189,11 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
         await AssertUnchangedAsync(assessment.Id);
     }
 
-    [Fact]
-    public async Task CourseUnpublicationSuppressesDashboardWorkAndDoesNotPauseAnAttempt()
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task UnpublicationSuppressesDashboardWorkAndDoesNotPauseAnAttempt(bool moduleOnly, bool expire)
     {
         await using var data = new WorkspaceData(api);
         var assessment = await SeedAsync(data);
@@ -203,10 +206,15 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
         var attempt = await StartAsync(student, url, await TokenAsync(student));
         var attemptUrl = AttemptUrl(url, attempt.AssessmentAttemptSqid);
 
-        await ExpectAsync(InstructorCourseManagementTests.SendAsync(owner, HttpMethod.Post, data.CourseUrl + "/unpublish", ownerToken), HttpStatusCode.OK);
+        var moduleId = api.Encode(data.MainModule.Id);
+        if (moduleOnly)
+            Assert.False((await InstructorModuleManagementTests.PublishAsync(owner, ownerToken, moduleId, false)).IsPublished);
+        else
+            await ExpectAsync(InstructorCourseManagementTests.SendAsync(owner, HttpMethod.Post, data.CourseUrl + "/unpublish", ownerToken), HttpStatusCode.OK);
         var hidden = (await student.GetFromJsonAsync<StudentStatsResponse>("/api/dashboard/student"))!;
-        Assert.Equal(0, hidden.ActiveCourses);
+        Assert.Equal(moduleOnly ? 1 : 0, hidden.ActiveCourses);
         Assert.Equal(0, hidden.PendingAssessments);
+        await ExpectAsync(student.GetAsync(url), HttpStatusCode.NotFound);
         await ExpectAsync(student.GetAsync(attemptUrl), HttpStatusCode.NotFound);
 
         var expiredAt = DateTime.UtcNow.AddSeconds(-1);
@@ -215,15 +223,22 @@ public sealed class AssessmentParticipationTests(WorkspaceApiFactory api)
             var stored = await db.AssessmentAttempts.SingleAsync(a => a.AssessmentId == assessment.Id);
             Assert.Equal(AssessmentAttemptStatus.InProgress, stored.Status);
             Assert.InRange((attempt.ExpiresAt!.Value - stored.ExpiresAt!.Value).Duration().Ticks, 0, 9);
-            stored.ExpiresAt = expiredAt; // Simulate a deadline passing while the course is unpublished.
-            await db.SaveChangesAsync();
+            if (expire)
+            {
+                stored.ExpiresAt = expiredAt; // Simulate a deadline passing during unpublication.
+                await db.SaveChangesAsync();
+            }
         }
         await ExpectAsync(student.GetAsync(attemptUrl), HttpStatusCode.NotFound);
-        await ExpectAsync(InstructorCourseManagementTests.SendAsync(owner, HttpMethod.Post, data.CourseUrl + "/publish", ownerToken), HttpStatusCode.OK);
+        if (moduleOnly)
+            Assert.True((await InstructorModuleManagementTests.PublishAsync(owner, ownerToken, moduleId, true)).IsPublished);
+        else
+            await ExpectAsync(InstructorCourseManagementTests.SendAsync(owner, HttpMethod.Post, data.CourseUrl + "/publish", ownerToken), HttpStatusCode.OK);
+        await ExpectAsync(student.GetAsync(url), HttpStatusCode.OK);
         var restored = await ReadAsync(student, attemptUrl);
-        Assert.Equal("Expired", restored.Status);
+        Assert.Equal(expire ? "Expired" : "InProgress", restored.Status);
         Assert.Equal(attempt.AssessmentAttemptSqid, restored.AssessmentAttemptSqid);
-        Assert.InRange((restored.ExpiresAt!.Value - expiredAt).Duration().Ticks, 0, 9);
+        Assert.InRange((restored.ExpiresAt!.Value - (expire ? expiredAt : attempt.ExpiresAt!.Value)).Duration().Ticks, 0, 9);
     }
 
     [Fact]

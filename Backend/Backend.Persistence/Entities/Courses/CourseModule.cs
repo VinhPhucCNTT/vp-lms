@@ -9,6 +9,8 @@ public class CourseModule : BaseEntity, ISoftDeletable
     public string? Description { get; set; }
     public int OrderIndex { get; set; }
     public bool IsPublished { get; set; } = false;
+    public Guid? CreationOperationId { get; set; }
+    public string? CreationFingerprint { get; set; }
 
     public bool IsDeleted { get; set; } = false;
     public DateTime? DeletedAt { get; set; }

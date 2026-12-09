@@ -1,7 +1,9 @@
+using System.Data;
 using AutoMapper;
 using Backend.Api.Core.Authorization;
 using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
+using Backend.Api.Services.Common;
 using Backend.Persistence.Data;
 using Backend.Persistence.Entities.Courses;
 using Microsoft.EntityFrameworkCore;
@@ -12,11 +14,13 @@ public interface IModuleService
 {
     public Task<PaginatedResponse<ModuleResponse>?> GetCourseModulesAsync(long courseId, PageRequest page, CancellationToken ct = default);
 
-    public Task<ModuleSetResponse> CreateModuleAsync(long courseId, ModuleSetRequest dto, CancellationToken ct = default);
+    public Task<PaginatedResponse<ModuleSetResponse>?> GetOwnedModulesAsync(long courseId, PageRequest page, Guid? creationOperationId, CancellationToken ct);
 
-    public Task<ModuleSetResponse?> UpdateModuleAsync(long moduleId, ModuleSetRequest dto, CancellationToken ct = default);
+    public Task<Result<ModuleSetResponse>> CreateOwnedModuleAsync(long courseId, ModuleMetadata metadata, Guid operationId, CancellationToken ct);
 
-    public Task<bool> SetModulePublishStatusAsync(long courseId, long moduleId, bool isPublished, CancellationToken ct = default);
+    public Task<ModuleSetResponse?> UpdateOwnedModuleAsync(long moduleId, ModuleMetadata metadata, CancellationToken ct);
+
+    public Task<ModuleSetResponse?> SetOwnedModulePublicationAsync(long moduleId, bool isPublished, CancellationToken ct);
 
     public Task<bool> DeleteModuleAsync(long moduleId, CancellationToken ct = default);
 
@@ -28,7 +32,8 @@ public interface IModuleService
 public class ModuleService(
     IDbContextFactory<AppDbContext> dbFactory,
     IMapper mapper,
-    ICourseAuthorization courseAuthorization) : IModuleService
+    ICourseAuthorization courseAuthorization,
+    CurrentUserService currentUser) : IModuleService
 {
     private readonly IDbContextFactory<AppDbContext> _dbFactory = dbFactory;
     private readonly IMapper _mapper = mapper;
@@ -60,48 +65,107 @@ public class ModuleService(
             list);
     }
 
-    public async Task<ModuleSetResponse> CreateModuleAsync(long courseId, ModuleSetRequest dto, CancellationToken ct = default)
+    public async Task<PaginatedResponse<ModuleSetResponse>?> GetOwnedModulesAsync(long courseId, PageRequest page,
+        Guid? creationOperationId, CancellationToken ct)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        if (!await OwnedCourse(db, courseId).AnyAsync(ct))
+            return null;
+
+        var modules = db.CourseModules.AsNoTracking()
+            .Where(m => m.CourseId == courseId && !m.IsDeleted && !m.Course.IsDeleted && m.Course.InstructorId == currentUser.UserId);
+        if (creationOperationId is { } operationId)
+            modules = modules.Where(m => m.CreationOperationId == operationId);
+
+        var list = await modules.OrderBy(m => m.OrderIndex).ThenBy(m => m.Id)
+            .Skip((page.PageNumber - 1) * page.PageSize).Take(page.PageSize)
+            .Select(m => _mapper.Map<ModuleSetResponse>(m)).ToListAsync(ct);
+        return new(page.PageNumber, page.PageSize, await modules.CountAsync(ct), list);
+    }
+
+    public async Task<Result<ModuleSetResponse>> CreateOwnedModuleAsync(long courseId, ModuleMetadata metadata,
+        Guid operationId, CancellationToken ct)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        if (!await OwnedCourse(db, courseId).AnyAsync(ct))
+            return Result.Failure<ModuleSetResponse>(ResultError.NotFound);
+
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        var lockKey = FormattableString.Invariant($"vp-lms:module-append:{courseId}");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0))", ct);
+        if (!await OwnedCourse(db, courseId).AnyAsync(ct))
+            return Result.Failure<ModuleSetResponse>(ResultError.NotFound);
+
+        var fingerprint = metadata.CreationFingerprint();
+        var existing = await db.CourseModules.IgnoreQueryFilters().AsNoTracking()
+            .SingleOrDefaultAsync(m => m.CourseId == courseId && m.CreationOperationId == operationId, ct);
+        if (existing is not null)
+        {
+            if (existing.IsDeleted)
+                return Result.Failure<ModuleSetResponse>("module.creation_operation_reserved", "This creation operation ID is already reserved.");
+            if (existing.CreationFingerprint != fingerprint)
+                return Result.Failure<ModuleSetResponse>("module.creation_operation_conflict", "This creation operation was used with different module details.");
+
+            return Result.Success(_mapper.Map<ModuleSetResponse>(existing));
+        }
+
+        var lastOrder = await db.CourseModules.Where(m => m.CourseId == courseId && !m.IsDeleted)
+            .MaxAsync(m => (int?)m.OrderIndex, ct);
+        if (lastOrder == int.MaxValue)
+            return Result.Failure<ModuleSetResponse>("module.order_exhausted", "This course has no remaining module order positions.");
+
         var module = new CourseModule
         {
             CourseId = courseId,
-            Title = dto.Title,
-            Description = dto.Description,
-            OrderIndex = dto.OrderIndex,
-            IsPublished = dto.IsPublished
+            Title = metadata.Title,
+            Description = metadata.Description,
+            OrderIndex = (lastOrder ?? -1) + 1,
+            IsPublished = false,
+            CreationOperationId = operationId,
+            CreationFingerprint = fingerprint
         };
         db.CourseModules.Add(module);
         await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
 
-        return _mapper.Map<ModuleSetResponse>(module);
+        return Result.Success(_mapper.Map<ModuleSetResponse>(module));
     }
 
-    public async Task<ModuleSetResponse?> UpdateModuleAsync(long moduleId, ModuleSetRequest dto, CancellationToken ct = default)
+    public async Task<ModuleSetResponse?> UpdateOwnedModuleAsync(long moduleId, ModuleMetadata metadata, CancellationToken ct)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var module = await db.CourseModules.FirstOrDefaultAsync(m => m.Id == moduleId, cancellationToken: ct);
-        if (module == null)
-            return null;
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var target = OwnedModule(db, moduleId);
+        var count = await target.ExecuteUpdateAsync(set => set
+            .SetProperty(m => m.Title, metadata.Title)
+            .SetProperty(m => m.Description, metadata.Description)
+            .SetProperty(m => m.UpdatedAt, m => m.Title == metadata.Title && m.Description == metadata.Description
+                ? m.UpdatedAt : DateTime.UtcNow), ct);
+        var saved = count == 0 ? null : await target.AsNoTracking().SingleAsync(ct);
+        await transaction.CommitAsync(ct);
 
-        module.Title = dto.Title;
-        module.Description = dto.Description;
-        module.OrderIndex = dto.OrderIndex;
-        module.IsPublished = dto.IsPublished;
-        await db.SaveChangesAsync(ct);
-
-        return _mapper.Map<ModuleSetResponse>(module);
+        return saved is null ? null : _mapper.Map<ModuleSetResponse>(saved);
     }
 
-    public async Task<bool> SetModulePublishStatusAsync(long courseId, long moduleId, bool isPublished, CancellationToken ct = default)
+    public async Task<ModuleSetResponse?> SetOwnedModulePublicationAsync(long moduleId, bool isPublished, CancellationToken ct)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var count = await db.CourseModules
-            .Where(m => m.CourseId == courseId && m.IsPublished != isPublished)
-            .Where(m => m.Id == moduleId)
-            .ExecuteUpdateAsync(m => m.SetProperty(m => m.IsPublished, isPublished), cancellationToken: ct);
-        return count > 0;
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var target = OwnedModule(db, moduleId);
+        var count = await target.ExecuteUpdateAsync(set => set
+            .SetProperty(m => m.IsPublished, isPublished)
+            .SetProperty(m => m.UpdatedAt, m => m.IsPublished == isPublished ? m.UpdatedAt : DateTime.UtcNow), ct);
+        var saved = count == 0 ? null : await target.AsNoTracking().SingleAsync(ct);
+        await transaction.CommitAsync(ct);
+
+        return saved is null ? null : _mapper.Map<ModuleSetResponse>(saved);
     }
+
+    private IQueryable<Course> OwnedCourse(AppDbContext db, long courseId) =>
+        db.Courses.Where(c => c.Id == courseId && !c.IsDeleted && c.InstructorId == currentUser.UserId);
+
+    private IQueryable<CourseModule> OwnedModule(AppDbContext db, long moduleId) => db.CourseModules
+        .Where(m => m.Id == moduleId && !m.IsDeleted && !m.Course.IsDeleted && m.Course.InstructorId == currentUser.UserId);
 
     public async Task<bool> DeleteModuleAsync(long moduleId, CancellationToken ct = default)
     {

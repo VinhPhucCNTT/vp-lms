@@ -9,10 +9,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError, getToken } from "@/lib/api-client";
-import { useApi } from "@/lib/use-api";
 import { ErrorState, LoadingState } from "@/shared/components/api-states";
 import { courseApi, courseCreateSchema, type CourseCreateRequest, type CourseSetResponse } from "../api/course-api";
 import { CourseBackground } from "../components/course-background";
+import { CourseModuleManagement } from "../components/course-module-management";
 import { useInstructorReviewSession } from "../hooks/use-instructor-review-session";
 
 export function InstructorCourseDetail() {
@@ -210,18 +210,7 @@ function CourseManagement({ token, courseId, created }: { token: string; courseI
           }}>{course.enrollmentOpen ? "Close enrollment" : "Open enrollment"}</Button>
         </CardContent>
       </Card>
-      <CourseModuleSummary courseId={courseId} />
+      <CourseModuleManagement courseId={courseId} accountId={course.instructorId} token={token} courseBusy={disabled} />
     </div>
   );
-}
-
-function CourseModuleSummary({ courseId }: { courseId: string }) {
-  const { data, loading, error, reload } = useApi((signal) => courseApi.getCourseModules(courseId, 1, 1, signal));
-  return <Card>
-    <CardHeader><CardTitle>Modules</CardTitle></CardHeader>
-    <CardContent className="text-sm text-muted-foreground">
-      {loading ? "Loading modules..." : error ? <ErrorState message={error} onRetry={reload} /> :
-        !data?.maxCount ? "No modules have been added yet." : `${data.maxCount} module${data.maxCount === 1 ? "" : "s"}`}
-    </CardContent>
-  </Card>;
 }

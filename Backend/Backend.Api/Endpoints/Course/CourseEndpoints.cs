@@ -24,6 +24,10 @@ public static class CourseEndpoints
         course.MapGet("recent", HandleGetRecent).WithDescription("Get recently accessed courses.");
 
         course.MapGet("{courseId}/modules", HandleGetModules);
+        course.MapGet("instructor/{courseId}/modules", ModuleEndpoints.HandleGetOwnedModules)
+            .RequireAuthorization("IsInstructor");
+        course.MapPost("{courseId}/modules", ModuleEndpoints.HandleCreate)
+            .RequireAuthorization("IsInstructor").AddEndpointFilter(AntiforgeryEndpoints.ValidateMutationAsync);
 
         course.MapPost("", HandleCreate).RequireAuthorization("IsInstructor").WithCourseFormLimits()
             .AddEndpointFilter(AntiforgeryEndpoints.ValidateMutationAsync);

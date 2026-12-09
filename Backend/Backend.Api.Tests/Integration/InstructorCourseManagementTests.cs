@@ -333,13 +333,9 @@ public sealed class InstructorCourseManagementTests(WorkspaceApiFactory api)
         var module = api.Encode(data.MainModule.Id);
         var activity = api.Encode(data.FirstActivity.Id);
         var assignment = api.Encode(data.SecondActivity.Id);
-        var course = api.Encode(data.Course.Id);
         var routes = new (HttpMethod Method, string Url)[]
         {
-            (HttpMethod.Delete, data.CourseUrl), (HttpMethod.Post, data.ModulesUrl),
-            (HttpMethod.Put, "/api/module/" + module), (HttpMethod.Delete, "/api/module/" + module),
-            (HttpMethod.Post, $"/api/module/publish/{module}?courseId={course}"),
-            (HttpMethod.Post, $"/api/module/unpublish/{module}?courseId={course}"),
+            (HttpMethod.Delete, data.CourseUrl), (HttpMethod.Delete, "/api/module/" + module),
             (HttpMethod.Post, $"/api/module/reorder/{module}?orderIndex=0"),
             (HttpMethod.Post, $"/api/lesson/{module}"), (HttpMethod.Put, $"/api/lesson/{activity}"),
             (HttpMethod.Post, $"/api/lesson/{activity}/set-publish"),

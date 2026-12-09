@@ -18,8 +18,10 @@ namespace Backend.Api.Tests.Integration;
 [Trait("Category", "Integration")]
 public sealed class InstructorAssignmentGradingTests(WorkspaceApiFactory api)
 {
-    [Fact]
-    public async Task CoursePublicationHidesStudentDraftAndGradeButPreservesHistoricalReview()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PublicationHidesStudentDraftAndGradeButPreservesHistoricalReview(bool moduleOnly)
     {
         await using var data = new WorkspaceData(api);
         var assignment = await SeedAssignmentAsync(data);
@@ -40,14 +42,23 @@ public sealed class InstructorAssignmentGradingTests(WorkspaceApiFactory api)
         }
 
         var selfUrl = ActivityUrl(data) + "/submission/student-self";
-        await InstructorCourseManagementTests.ExpectAsync(
-            InstructorCourseManagementTests.SendAsync(owner, HttpMethod.Post, data.CourseUrl + "/unpublish", token), HttpStatusCode.OK);
+        var moduleId = api.Encode(data.MainModule.Id);
+        if (moduleOnly)
+            Assert.False((await InstructorModuleManagementTests.PublishAsync(owner, token, moduleId, false)).IsPublished);
+        else
+            await InstructorCourseManagementTests.ExpectAsync(
+                InstructorCourseManagementTests.SendAsync(owner, HttpMethod.Post, data.CourseUrl + "/unpublish", token), HttpStatusCode.OK);
+        await InstructorCourseManagementTests.ExpectAsync(student.GetAsync(ActivityUrl(data)), HttpStatusCode.NotFound);
         await InstructorCourseManagementTests.ExpectAsync(student.GetAsync(selfUrl), HttpStatusCode.NotFound);
         await InstructorCourseManagementTests.ExpectAsync(peer.GetAsync(selfUrl), HttpStatusCode.NotFound);
         await InstructorCourseManagementTests.ExpectAsync(owner.GetAsync(ReviewUrl(finalized.Id)), HttpStatusCode.OK);
 
-        await InstructorCourseManagementTests.ExpectAsync(
-            InstructorCourseManagementTests.SendAsync(owner, HttpMethod.Post, data.CourseUrl + "/publish", token), HttpStatusCode.OK);
+        if (moduleOnly)
+            Assert.True((await InstructorModuleManagementTests.PublishAsync(owner, token, moduleId, true)).IsPublished);
+        else
+            await InstructorCourseManagementTests.ExpectAsync(
+                InstructorCourseManagementTests.SendAsync(owner, HttpMethod.Post, data.CourseUrl + "/publish", token), HttpStatusCode.OK);
+        await InstructorCourseManagementTests.ExpectAsync(student.GetAsync(ActivityUrl(data)), HttpStatusCode.OK);
         using var restoredDraft = await peer.GetAsync(selfUrl);
         restoredDraft.EnsureSuccessStatusCode();
         Assert.Contains("Preserved draft", await restoredDraft.Content.ReadAsStringAsync());
