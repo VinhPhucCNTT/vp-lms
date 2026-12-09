@@ -1,6 +1,6 @@
 # VP-LMS domain model
 
-Accepted 10B implementation revision `64eeabb43e9af9635c106f3f62927fbefdee6f79` · Documentation date 2026-12-09
+Accepted 10C implementation revision `a32c9d5eedb4c49586232749b27c2ee05725b3be` · Documentation date 2026-12-10
 
 The persistence model lives in `Backend/Backend.Persistence/Entities/`. EF mappings live in `Data/Configurations/` within that project. Business rules below are scoped to the named implementations.
 
@@ -59,3 +59,10 @@ Scope: source review of the main model and key service paths. Constraints descri
 - The 10B migration adds nullable creation UUID and immutable normalized-input fingerprint columns without backfill. The unique course/UUID index applies wherever the UUID is non-null, including soft-deleted rows. The live course/order index stays in place and module titles can repeat.
 - Under a course-scoped transaction advisory lock, creation rechecks live ownership and resolves any existing UUID before allocation. New modules append after the maximum live order including drafts, starting at zero for an empty course. The row, UUID and fingerprint commit together. At most one module commits per course and operation ID.
 - Module unpublication interrupts student access while preserving descendant flags and participation records. Assessment deadlines continue. Republication restores otherwise eligible access, subject to parent course publication. Historical instructor assignment review remains available. [10B verification](../../PROJECT_STATUS.md#milestone-10b-verification-and-acceptance)
+
+## Instructor lesson lifecycle
+
+- `CourseActivity` stores the nullable creation operation UUID and immutable SHA-256 fingerprint of the original normalized title and exact Markdown. Legacy rows keep nulls. The module/UUID unique index covers all non-null UUIDs, including soft-deleted activities. Editing the lesson leaves its creation identity and fingerprint intact.
+- `20261209140746_LessonCreationIdentity` also enforces unique `(module_id, order_index)` for live activities across all types. Before applying it, run a read-only duplicate-order preflight on the target database. Group live `course_activities` by `module_id, order_index` and require zero groups with `COUNT(*) > 1`.
+- A per-module append lock serializes ordering and replay resolution. Creation stores the unpublished activity and linked Lesson in one transaction and allows equal titles. Editing stores title and Markdown atomically. Empty Markdown supports publication.
+- Lesson publication leaves parent and sibling flags intact. Student access depends on the live published parent chain and existing eligibility. Unpublication preserves enrollments and participation records, and republication restores otherwise eligible access. [10C verification](../../PROJECT_STATUS.md#milestone-10c-verification-and-acceptance)

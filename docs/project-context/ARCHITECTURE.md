@@ -1,6 +1,6 @@
 # VP-LMS architecture
 
-Accepted 10B implementation revision `64eeabb43e9af9635c106f3f62927fbefdee6f79` · Documentation date 2026-12-09
+Accepted 10C implementation revision `a32c9d5eedb4c49586232749b27c2ee05725b3be` · Documentation date 2026-12-10
 
 ## Stack and ownership
 
@@ -40,11 +40,27 @@ Accepted 10B implementation revision `64eeabb43e9af9635c106f3f62927fbefdee6f79` 
 - `POST /api/module/publish/{moduleId}` and `POST /api/module/unpublish/{moduleId}` set publication independently of the course. Repeat writes return persisted state. All management routes require Instructor/Admin policy and actual ownership of a live course. Module writes also require a live module where applicable, and all four mutations validate antiforgery.
 - Apply `20261209075051_ModuleCreationIdentity` before running 10B. A course-scoped PostgreSQL transaction lock serializes append and UUID resolution. An equivalent replay returns the current module, while changed input or a reserved deleted UUID returns HTTP 409. [10B verification](../../PROJECT_STATUS.md#milestone-10b-verification-and-acceptance)
 
-### Routes still unmapped after 10B
+## Instructor lesson management
+
+| Operation | Route |
+| --- | --- |
+| Paginated owned module activities | `GET /api/module/instructor/{moduleId}/activities` |
+| Owned lesson detail | `GET /api/lesson/instructor/{activityId}` |
+| Exact creation recovery | `GET /api/module/instructor/{moduleId}/lesson-creations/{operationId}` |
+| Create an unpublished lesson | `POST /api/lesson/{moduleId}` |
+| Edit title and Markdown | `PUT /api/lesson/{activityId}` |
+| Set independent lesson publication | `POST /api/lesson/{activityId}/set-publish` |
+
+- The Instructor/Admin policy is paired with actual course ownership and live course and module checks. Lesson detail, editing and publication also require a live activity of Lesson type with its linked Lesson subtype. Owners can manage drafts under live unpublished parents. All three mutations enforce antiforgery.
+- Activity paging uses order and ID across live activity types and includes drafts. Lesson rows require their linked subtype. The owned module page projects `activityCount` with the same eligibility in the page query.
+- Creation appends under a module-scoped PostgreSQL transaction lock and commits activity, subtype and creation identity together. Editing commits title and Markdown atomically. Publish and unpublish use an explicit Boolean independently of parent publication. Student access still uses existing enrollment, publication and subtype rules. Enrollment closure preserves existing student access, and changing publication preserves sibling and descendant state and participation records.
+- The API trims titles and requires 1–200 characters. Markdown is required as a string, accepts empty content, and is limited to 100,000 UTF-16 code units. Both fields reject NUL. The mutation request limit is 640 KiB. The editor previews through the shared safe Markdown renderer without raw HTML execution.
+- Creation requires a non-empty UUID. Exact GET looks up that UUID within the module and can return a null lesson when absent. Same-ID retry with matching original input returns the persisted lesson identity and order. Changed original input or a reserved identity for an unavailable lesson returns HTTP 409. [10C verification](../../PROJECT_STATUS.md#milestone-10c-verification-and-acceptance)
+
+### Routes still unmapped after 10C
 
 | Disposition | Operations |
 | --- | --- |
-| Pending secure restoration in 10C | `POST /api/lesson/{moduleId}`, `PUT /api/lesson/{activityId}`, `POST /api/lesson/{activityId}/set-publish` |
 | Deferred deletion and reordering | `DELETE /api/course/{courseId}`, `DELETE /api/module/{moduleId}`, `POST /api/module/reorder/{moduleId}`, `DELETE /api/activity/{activityId}`, `POST /api/activity/{activityId}/reorder` |
 | Deferred progress | `GET /api/activity/{activityId}/progress`, `POST /api/activity/{activityId}/complete` |
 | Retired legacy assignment authoring | `POST /api/assignment/{moduleId}`, `PUT /api/assignment/{activityId}`, `POST /api/assignment/{activityId}/set-publish` |
