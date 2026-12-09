@@ -5,6 +5,7 @@ using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
 using Backend.Persistence.Entities.Courses;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Backend.Api.Tests.Integration;
 
@@ -111,22 +112,32 @@ public sealed class WorkspaceReadTests(WorkspaceApiFactory api)
     }
 
     [Fact]
-    public async Task ActivityPagingBreaksOrderTiesById()
+    public async Task LiveActivityOrderRejectsTiesAndPagingExcludesDeletedRowsAtTheSameOrder()
     {
         await using var data = new WorkspaceData(api);
         await data.SeedAsync();
         await using (var db = await api.OpenDbAsync())
         {
-            var second = await db.CourseActivities.SingleAsync(a => a.Id == data.SecondActivity.Id);
-            second.OrderIndex = data.FirstActivity.OrderIndex;
+            var candidate = new CourseActivity
+            {
+                ModuleId = data.MainModule.Id, OrderIndex = data.FirstActivity.OrderIndex,
+                Type = ActivityType.Problem, Title = "Conflicting draft"
+            };
+            db.CourseActivities.Add(candidate);
+            var error = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+            var violation = Assert.IsType<PostgresException>(error.InnerException);
+            Assert.Equal(PostgresErrorCodes.UniqueViolation, violation.SqlState);
+            Assert.Equal("ix_course_activities_module_id_order_index", violation.ConstraintName);
+            candidate.IsDeleted = true;
             await db.SaveChangesAsync();
         }
         using var client = await data.LoginAsync(data.Student);
-        var expected = new[] { data.FirstActivity.Id, data.SecondActivity.Id }.Order().Select(api.Encode).ToArray();
+        var expected = new[] { api.Encode(data.FirstActivity.Id), api.Encode(data.SecondActivity.Id) };
         for (var page = 1; page <= expected.Length; page++)
         {
             var result = await ReadPage<ActivityResponse>(client,
                 data.ActivitiesUrl(data.MainModule) + $"?pageNumber={page}&pageSize=1");
+            AssertPage(result, page, 2);
             Assert.Equal(expected[page - 1], Assert.Single(result.Data).Id);
         }
     }

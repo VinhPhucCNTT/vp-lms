@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError, getBaseUrl, getToken } from "@/lib/api-client";
 import { ErrorState, LoadingState } from "@/shared/components/api-states";
+import { ModuleLessonManagement } from "./module-lesson-management";
 import {
   moduleCreationSchema, moduleManagementApi, moduleMetadataSchema,
   type ManagedModule, type ManagedModulePage, type ModuleMetadata,
@@ -37,8 +38,8 @@ function errorCode(error: ApiError) {
   return (error.body as { code?: string } | null)?.code;
 }
 
-export function CourseModuleManagement({ courseId, accountId, token, courseBusy }: {
-  courseId: string; accountId: string; token: string; courseBusy: boolean;
+export function CourseModuleManagement({ courseId, accountId, token, courseBusy, coursePublished }: {
+  courseId: string; accountId: string; token: string; courseBusy: boolean; coursePublished: boolean;
 }) {
   const storageKey = `vp-lms.module-creation:${JSON.stringify([getBaseUrl(), accountId, courseId])}`;
   const [initial] = useState(() => readPending(storageKey));
@@ -47,6 +48,7 @@ export function CourseModuleManagement({ courseId, accountId, token, courseBusy 
   const [draft, setDraft] = useState<ModuleMetadata>(initial.operation?.request ?? emptyDraft);
   const [canRetry, setCanRetry] = useState(false);
   const [edit, setEdit] = useState<Edit | null>(null);
+  const [activitiesModuleId, setActivitiesModuleId] = useState<string | null>(null);
   const [unconfirmedId, setUnconfirmedId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [result, setResult] = useState<ManagedModulePage | null>(null);
@@ -271,10 +273,17 @@ export function CourseModuleManagement({ courseId, accountId, token, courseBusy 
                 <h3 className="break-words font-medium">{module.title}</h3>
                 <Badge variant="secondary">{module.isPublished ? "Published" : "Unpublished"}</Badge>
               </div>
-              <p className="text-sm text-muted-foreground">Order {module.orderIndex}</p>
+              <p className="text-sm text-muted-foreground">
+                Order {module.orderIndex} · {module.activityCount === 0 ? "No activities" :
+                  `${module.activityCount} ${module.activityCount === 1 ? "activity" : "activities"}`}
+              </p>
               {module.description && <p className="whitespace-pre-wrap break-words text-sm">{module.description}</p>}
             </div>
             <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="outline" aria-expanded={activitiesModuleId === module.id}
+                onClick={() => setActivitiesModuleId(activitiesModuleId === module.id ? null : module.id)}>
+                {activitiesModuleId === module.id ? "Close activities" : "Activities"}
+              </Button>
               <Button type="button" variant="outline" disabled={writeDisabled || edit !== null}
                 onClick={() => setEdit({ id: module.id, draft: { title: module.title, description: module.description ?? "" } })}>Edit</Button>
               {module.isPublished ? <UnpublishModule disabled={writeDisabled} onConfirm={() =>
@@ -291,12 +300,22 @@ export function CourseModuleManagement({ courseId, accountId, token, courseBusy 
               <Button type="button" variant="outline" disabled={busy || !!unconfirmedId} onClick={() => setEdit(null)}>Cancel</Button>
             </div>
           </form>}
+          {activitiesModuleId === module.id && <ModuleLessonManagement key={module.id}
+            courseId={courseId} moduleId={module.id} moduleTitle={module.title} accountId={accountId} token={token}
+            parentBusy={writeDisabled} parentsPublished={coursePublished && module.isPublished}
+            onCreationConfirmed={refresh} />}
         </li>)}
       </ul>}
       {pages > 1 && <nav className="flex flex-wrap items-center gap-3" aria-label="Module pages">
-        <Button variant="outline" disabled={pageDisabled || page === 1} onClick={() => setPage(page - 1)}>Previous</Button>
+        <Button variant="outline" disabled={pageDisabled || page === 1} onClick={() => {
+          setActivitiesModuleId(null);
+          setPage(page - 1);
+        }}>Previous</Button>
         <span className="text-sm">Page {page} of {pages}</span>
-        <Button variant="outline" disabled={pageDisabled || page >= pages} onClick={() => setPage(page + 1)}>Next</Button>
+        <Button variant="outline" disabled={pageDisabled || page >= pages} onClick={() => {
+          setActivitiesModuleId(null);
+          setPage(page + 1);
+        }}>Next</Button>
       </nav>}
     </CardContent>
   </Card>;

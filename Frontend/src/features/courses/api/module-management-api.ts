@@ -24,7 +24,7 @@ const pageSchema = z.object({
   pageNumber: z.number().int().positive(),
   pageSize: z.number().int().positive(),
   maxCount: z.number().int().nonnegative(),
-  data: z.array(moduleSchema),
+  data: z.array(moduleSchema.extend({ activityCount: z.number().int().nonnegative() })),
 });
 
 export type ManagedModule = z.infer<typeof moduleSchema>;

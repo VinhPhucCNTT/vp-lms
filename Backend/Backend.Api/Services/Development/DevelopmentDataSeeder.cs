@@ -162,27 +162,8 @@ public static class DevelopmentDataSeeder
             await db.SaveChangesAsync();
         }
 
-        var activity = await db.CourseActivities
-            .IgnoreQueryFilters()
-            .Where(x => x.ModuleId == module.Id && x.Type == ActivityType.Lesson && x.OrderIndex == 0)
-            .OrderBy(x => x.IsDeleted).ThenBy(x => x.Id)
-            .FirstOrDefaultAsync();
-
-        if (activity is null)
-        {
-            activity = new CourseActivity
-            {
-                ModuleId = module.Id,
-                Type = ActivityType.Lesson,
-                Title = "Welcome Lesson",
-                OrderIndex = 0,
-                IsPublished = true
-            };
-            db.CourseActivities.Add(activity);
-            await db.SaveChangesAsync();
-        }
-
-        if (!activity.IsDeleted && activity.Title == "Welcome Lesson")
+        var activity = await FindOrCreateWelcomeActivityAsync(db, module.Id, ActivityType.Lesson, 0, "Welcome Lesson");
+        if (activity is { IsDeleted: false, Title: "Welcome Lesson" })
         {
             var lesson = await FindLessonFixtureAsync(db, activity.Id);
             if (lesson is null)
@@ -191,30 +172,8 @@ public static class DevelopmentDataSeeder
                 lesson.ContentMarkdown = File.ReadAllText("markdown-sample-data.md");
         }
 
-        var assignmentActivity = await db.CourseActivities
-            .IgnoreQueryFilters()
-            .Where(x =>
-                x.ModuleId == module.Id &&
-                x.Type == ActivityType.Assignment &&
-                x.OrderIndex == 2)
-            .OrderBy(x => x.IsDeleted).ThenBy(x => x.Id)
-            .FirstOrDefaultAsync();
-
-        if (assignmentActivity is null)
-        {
-            assignmentActivity = new CourseActivity
-            {
-                ModuleId = module.Id,
-                Type = ActivityType.Assignment,
-                Title = "Welcome Assignment",
-                OrderIndex = 2,
-                IsPublished = true
-            };
-            db.CourseActivities.Add(assignmentActivity);
-            await db.SaveChangesAsync();
-        }
-
-        if (assignmentActivity.Title == "Welcome Assignment")
+        var assignmentActivity = await FindOrCreateWelcomeActivityAsync(db, module.Id, ActivityType.Assignment, 2, "Welcome Assignment");
+        if (assignmentActivity is { Title: "Welcome Assignment" })
         {
             await EnsureAssignmentFixtureAsync(db, assignmentActivity, SubmissionType.Both, 0, 240, now, """
                 ## Welcome Assignment
@@ -232,27 +191,32 @@ public static class DevelopmentDataSeeder
                 """, LegacyWelcomeFileInstructions, LegacyWelcomeBothInstructions);
         }
 
-        var assessmentActivity = await db.CourseActivities
-            .IgnoreQueryFilters()
-            .SingleOrDefaultAsync(x =>
-                x.ModuleId == module.Id &&
-                x.Type == ActivityType.Assessment &&
-                x.OrderIndex == 1);
+        var assessmentActivity = await FindOrCreateWelcomeActivityAsync(db, module.Id, ActivityType.Assessment, 1, "Welcome Quiz");
+        if (assessmentActivity is not null)
+            await EnsureWelcomeQuizAsync(db, assessmentActivity);
 
-        if (assessmentActivity is null)
-        {
-            assessmentActivity = new CourseActivity
-            {
-                ModuleId = module.Id,
-                Type = ActivityType.Assessment,
-                Title = "Welcome Quiz",
-                OrderIndex = 1,
-                IsPublished = true
-            };
-            db.CourseActivities.Add(assessmentActivity);
-            await db.SaveChangesAsync();
-        }
+        await EnsureCodingProblemFixtureAsync(db, module.Id);
+        await db.SaveChangesAsync();
+    }
 
+    private static async Task<CourseActivity?> FindOrCreateWelcomeActivityAsync(AppDbContext db, long moduleId,
+        ActivityType type, int order, string title)
+    {
+        var slot = await db.CourseActivities.IgnoreQueryFilters()
+            .Where(a => a.ModuleId == moduleId && a.OrderIndex == order)
+            .OrderBy(a => a.IsDeleted).ThenBy(a => a.Id).ToListAsync();
+        var fixture = slot.FirstOrDefault(a => a.Type == type);
+        if (fixture is not null || slot.Any(a => !a.IsDeleted))
+            return fixture;
+
+        fixture = new CourseActivity { ModuleId = moduleId, Type = type, OrderIndex = order, Title = title, IsPublished = true };
+        db.CourseActivities.Add(fixture);
+        await db.SaveChangesAsync();
+        return fixture;
+    }
+
+    private static async Task EnsureWelcomeQuizAsync(AppDbContext db, CourseActivity assessmentActivity)
+    {
         var assessment = await db.Assessments
             .IgnoreQueryFilters()
             .SingleOrDefaultAsync(x => x.ActivityId == assessmentActivity.Id);
@@ -286,9 +250,6 @@ public static class DevelopmentDataSeeder
                 Points = 1
             });
         }
-
-        await EnsureCodingProblemFixtureAsync(db, module.Id);
-        await db.SaveChangesAsync();
     }
 
     private static async Task EnsureCodingProblemFixtureAsync(AppDbContext db, long moduleId)

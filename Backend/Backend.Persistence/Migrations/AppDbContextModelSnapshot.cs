@@ -1192,6 +1192,15 @@ namespace Backend.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
 
+                    b.Property<string>("CreationFingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("creation_fingerprint");
+
+                    b.Property<Guid?>("CreationOperationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("creation_operation_id");
+
                     b.Property<DateTime?>("DeletedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("deleted_at");
@@ -1233,6 +1242,16 @@ namespace Backend.Persistence.Migrations
 
                     b.HasIndex("ModuleId")
                         .HasDatabaseName("ix_course_activities_module_id");
+
+                    b.HasIndex("ModuleId", "CreationOperationId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_course_activities_module_id_creation_operation_id")
+                        .HasFilter("creation_operation_id IS NOT NULL");
+
+                    b.HasIndex("ModuleId", "OrderIndex")
+                        .IsUnique()
+                        .HasDatabaseName("ix_course_activities_module_id_order_index")
+                        .HasFilter("is_deleted = false");
 
                     b.ToTable("course_activities", (string)null);
                 });

@@ -18,3 +18,12 @@ public record ModuleSetResponse(
     int OrderIndex,
     bool IsPublished
 ) : IEntityResponse;
+
+public record ManagedModuleResponse(
+    string Id,
+    string Title,
+    string? Description,
+    int OrderIndex,
+    bool IsPublished,
+    int ActivityCount
+) : ModuleSetResponse(Id, Title, Description, OrderIndex, IsPublished);

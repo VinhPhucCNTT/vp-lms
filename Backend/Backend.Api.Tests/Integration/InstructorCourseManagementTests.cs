@@ -337,8 +337,6 @@ public sealed class InstructorCourseManagementTests(WorkspaceApiFactory api)
         {
             (HttpMethod.Delete, data.CourseUrl), (HttpMethod.Delete, "/api/module/" + module),
             (HttpMethod.Post, $"/api/module/reorder/{module}?orderIndex=0"),
-            (HttpMethod.Post, $"/api/lesson/{module}"), (HttpMethod.Put, $"/api/lesson/{activity}"),
-            (HttpMethod.Post, $"/api/lesson/{activity}/set-publish"),
             (HttpMethod.Delete, $"/api/activity/{activity}"), (HttpMethod.Post, $"/api/activity/{activity}/reorder?orderIndex=0"),
             (HttpMethod.Post, $"/api/assignment/{module}"), (HttpMethod.Put, $"/api/assignment/{assignment}"),
             (HttpMethod.Post, $"/api/assignment/{assignment}/set-publish"),

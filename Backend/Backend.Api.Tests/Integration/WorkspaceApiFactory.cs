@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using Sqids;
 using System.Net.Http.Headers;
@@ -64,15 +65,18 @@ public sealed class WorkspaceApiFactory : IAsyncLifetime
     internal WebApplicationFactory<Program> WithPublisher(Backend.Api.Services.Judge.IJudgePublisher publisher) =>
         host!.WithWebHostBuilder(builder => builder.ConfigureServices(services => services.AddSingleton(publisher)));
 
+    internal WebApplicationFactory<Program> WithLogger(ILoggerProvider provider) =>
+        host!.WithWebHostBuilder(builder => builder.ConfigureServices(services => services.AddSingleton(provider)));
+
     internal HttpClient CreateClient() => host!.CreateClient(new WebApplicationFactoryClientOptions
     {
         BaseAddress = new Uri("https://localhost"),
         AllowAutoRedirect = false
     });
 
-    internal async Task<HttpClient> LoginAsync(string email, string password)
+    internal async Task<HttpClient> LoginAsync(string email, string password, HttpClient? client = null)
     {
-        var client = CreateClient();
+        client ??= CreateClient();
         try
         {
             using var response = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest(email, password));

@@ -14,6 +14,10 @@ public static class ModuleEndpoints
         var module = route.MapGroup("/api/module").WithTags("Modules");
 
         module.MapGet("{moduleId}/activities", HandleGetActivities).RequireAuthorization();
+        module.MapGet("instructor/{moduleId}/activities", LessonEndpoints.HandleGetOwnedActivities)
+            .RequireAuthorization("IsInstructor");
+        module.MapGet("instructor/{moduleId}/lesson-creations/{operationId}", LessonEndpoints.HandleGetCreation)
+            .RequireAuthorization("IsInstructor");
 
         module.MapPut("{moduleId}", HandleUpdate)
             .RequireAuthorization("IsInstructor").AddEndpointFilter(AntiforgeryEndpoints.ValidateMutationAsync);

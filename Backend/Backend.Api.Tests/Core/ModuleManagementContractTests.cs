@@ -40,9 +40,14 @@ public sealed class ModuleManagementContractTests
     {
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         using var json = JsonSerializer.SerializeToDocument(new ModuleSetResponse("abc", "Module", null, 0, false), options);
+        using var managed = JsonSerializer.SerializeToDocument(new ManagedModuleResponse("abc", "Module", null, 0, false, 0), options);
         using var student = JsonSerializer.SerializeToDocument(new ModuleResponse("abc", "Module", null, 0), options);
         Assert.False(json.RootElement.GetProperty("isPublished").GetBoolean());
         Assert.False(student.RootElement.TryGetProperty("isPublished", out _));
+        Assert.False(student.RootElement.TryGetProperty("activityCount", out _));
+        Assert.False(json.RootElement.TryGetProperty("activityCount", out _));
+        Assert.Equal(0, managed.RootElement.GetProperty("activityCount").GetInt32());
+        Assert.Equal("abc", managed.RootElement.GetProperty("id").GetString());
         Assert.False(json.RootElement.TryGetProperty("creationOperationId", out _));
         Assert.False(json.RootElement.TryGetProperty("creationFingerprint", out _));
     }

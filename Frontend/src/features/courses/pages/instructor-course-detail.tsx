@@ -210,7 +210,8 @@ function CourseManagement({ token, courseId, created }: { token: string; courseI
           }}>{course.enrollmentOpen ? "Close enrollment" : "Open enrollment"}</Button>
         </CardContent>
       </Card>
-      <CourseModuleManagement courseId={courseId} accountId={course.instructorId} token={token} courseBusy={disabled} />
+      <CourseModuleManagement courseId={courseId} accountId={course.instructorId} token={token} courseBusy={disabled}
+        coursePublished={course.isPublished} />
     </div>
   );
 }

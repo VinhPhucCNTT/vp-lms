@@ -39,6 +39,11 @@ public class ActivityService(
     private readonly CurrentUserService _currentUserService = currentUserService;
     private readonly IMapper _mapper = mapper;
 
+    internal static IQueryable<CourseActivity> InstructorListActivities(AppDbContext db) => db.CourseActivities
+        .AsNoTracking()
+        .Where(a => a.Type != ActivityType.Lesson || (a.Lesson != null && a.Assignment == null &&
+            a.Assessment == null && a.Problem == null));
+
     public async Task<ActivityDetailResponse?> GetActivityByIdAsync(long activityId, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);

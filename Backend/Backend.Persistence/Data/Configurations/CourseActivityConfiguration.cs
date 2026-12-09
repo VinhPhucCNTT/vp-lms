@@ -29,6 +29,17 @@ public class CourseActivityConfiguration : IEntityTypeConfiguration<CourseActivi
             .IsRequired()
             .HasMaxLength(200);
 
+        builder.HasIndex(x => x.ModuleId);
+        builder.HasIndex(x => new { x.ModuleId, x.OrderIndex })
+            .HasFilter("is_deleted = false")
+            .IsUnique();
+
+        builder.Property(x => x.CreationFingerprint).HasMaxLength(64);
+        // Soft-deleted activities continue to reserve their creation identity.
+        builder.HasIndex(x => new { x.ModuleId, x.CreationOperationId })
+            .HasFilter("creation_operation_id IS NOT NULL")
+            .IsUnique();
+
         builder.HasOne(x => x.Lesson)
             .WithOne(l => l.Activity)
             .HasForeignKey<Lesson>(l => l.ActivityId)

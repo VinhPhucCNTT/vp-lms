@@ -7,6 +7,7 @@ using Backend.Api.Services.Common;
 using Backend.Persistence.Data;
 using Backend.Persistence.Entities.Courses;
 using Microsoft.EntityFrameworkCore;
+using Sqids;
 
 namespace Backend.Api.Services.Courses;
 
@@ -14,7 +15,7 @@ public interface IModuleService
 {
     public Task<PaginatedResponse<ModuleResponse>?> GetCourseModulesAsync(long courseId, PageRequest page, CancellationToken ct = default);
 
-    public Task<PaginatedResponse<ModuleSetResponse>?> GetOwnedModulesAsync(long courseId, PageRequest page, Guid? creationOperationId, CancellationToken ct);
+    public Task<PaginatedResponse<ManagedModuleResponse>?> GetOwnedModulesAsync(long courseId, PageRequest page, Guid? creationOperationId, CancellationToken ct);
 
     public Task<Result<ModuleSetResponse>> CreateOwnedModuleAsync(long courseId, ModuleMetadata metadata, Guid operationId, CancellationToken ct);
 
@@ -33,7 +34,8 @@ public class ModuleService(
     IDbContextFactory<AppDbContext> dbFactory,
     IMapper mapper,
     ICourseAuthorization courseAuthorization,
-    CurrentUserService currentUser) : IModuleService
+    CurrentUserService currentUser,
+    SqidsEncoder<long> sqids) : IModuleService
 {
     private readonly IDbContextFactory<AppDbContext> _dbFactory = dbFactory;
     private readonly IMapper _mapper = mapper;
@@ -65,7 +67,7 @@ public class ModuleService(
             list);
     }
 
-    public async Task<PaginatedResponse<ModuleSetResponse>?> GetOwnedModulesAsync(long courseId, PageRequest page,
+    public async Task<PaginatedResponse<ManagedModuleResponse>?> GetOwnedModulesAsync(long courseId, PageRequest page,
         Guid? creationOperationId, CancellationToken ct)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
@@ -77,9 +79,16 @@ public class ModuleService(
         if (creationOperationId is { } operationId)
             modules = modules.Where(m => m.CreationOperationId == operationId);
 
-        var list = await modules.OrderBy(m => m.OrderIndex).ThenBy(m => m.Id)
+        var activities = ActivityService.InstructorListActivities(db);
+        var rows = await modules.OrderBy(m => m.OrderIndex).ThenBy(m => m.Id)
             .Skip((page.PageNumber - 1) * page.PageSize).Take(page.PageSize)
-            .Select(m => _mapper.Map<ModuleSetResponse>(m)).ToListAsync(ct);
+            .Select(m => new
+            {
+                m.Id, m.Title, m.Description, m.OrderIndex, m.IsPublished,
+                ActivityCount = activities.Count(a => a.ModuleId == m.Id)
+            }).ToListAsync(ct);
+        var list = rows.Select(m => new ManagedModuleResponse(sqids.Encode(m.Id), m.Title, m.Description,
+            m.OrderIndex, m.IsPublished, m.ActivityCount)).ToList();
         return new(page.PageNumber, page.PageSize, await modules.CountAsync(ct), list);
     }
 

@@ -20,6 +20,8 @@ public class CourseActivity : BaseEntity, ISoftDeletable
     public required string Title { get; set; }
     public int OrderIndex { get; set; }
     public bool IsPublished { get; set; } = false;
+    public Guid? CreationOperationId { get; init; }
+    public string? CreationFingerprint { get; init; }
 
     public bool IsDeleted { get; set; } = false;
     public DateTime? DeletedAt { get; set; }
