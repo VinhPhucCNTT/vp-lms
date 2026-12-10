@@ -68,6 +68,20 @@ Accepted 10C implementation revision `a32c9d5eedb4c49586232749b27c2ee05725b3be` 
 
 Student course and content reads, assignment participation and attachments, assessment participation and password management, instructor assignment review and grading, and student coding access remain available. External API consumers were unverified.
 
+## Instructor assignment authoring
+
+| Operation | Route |
+| --- | --- |
+| Create an unpublished assignment | `POST /api/module/instructor/{moduleId}/assignments` |
+| Check an exact creation operation | `GET /api/module/instructor/{moduleId}/assignment-creations/{operationId}` |
+| Read and edit assignment metadata | `GET` and `PUT /api/assignment/instructor/{activityId}` |
+| Set independent assignment publication | `POST /api/assignment/instructor/{activityId}/set-publish` |
+
+- Management requires the Instructor/Admin policy and actual ownership through the live course and module. Activity operations validate the Assignment discriminator and subtype. Mutations enforce antiforgery. Management reads are private and non-cacheable. The legacy mutation routes remain unmapped.
+- Creation reuses 10C's module append lock, UUID reservation and existing activity indexes. A versioned SHA-256 fingerprint records the effective original input. Activity, subtype and creation identity commit together. An equivalent replay returns the current saved assignment. Changed inputs and reserved unavailable identities return HTTP 409. An authorized recovery miss returns an empty assignment result.
+- Title and Markdown remain editable. Submission mode, file and text limits, and UTC availability dates are set on creation. Both mode accepts text alone, files alone, or a combination. Publication preserves recorded work and owner review, and existing student access rules still apply. Post-creation settings editing is deferred.
+- The accepted persistence guarantee is at most one committed logical creation per module and operation ID. HTTP delivery can repeat or fail. [Milestone 11 acceptance](../../PROJECT_STATUS.md#milestone-11-verification-and-acceptance)
+
 ## Instructor assignment review and grading
 
 `SubmissionEndpoints` maps the global paginated list, pending queue, exact submission detail and submission-scoped file download under `/api/assignment-submission`. `InstructorSubmissionAccess` checks actual course ownership through the live assignment, Assignment activity, module and course, and requires a live finalized submission from a live student. Owners retain historical review access through live unpublished content and after closure or enrollment removal. The instructor policy admits Instructor and Admin roles, with the same owner check for both.

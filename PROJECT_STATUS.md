@@ -30,6 +30,34 @@ Milestone 8A.1 (Secure Coding Problem Foundation) is accepted. Milestone **8A.2 
 
 **Milestone 10B — Instructor Module Management** is implemented, verified and manually accepted at `64eeabb43e9af9635c106f3f62927fbefdee6f79`. **10C — Instructor Lesson Management**, including the activity-count refinement, is verified and manually accepted at `a32c9d5eedb4c49586232749b27c2ee05725b3be`.
 
+**Milestone 11 — Instructor Assignment Authoring** is complete within the approved reduced functional scope at `9ade1733a30f3761009a1e3b96ac2b0924de2b8d`. The remaining functional MVP work is deferred until after thesis submission.
+
+## Near-term development roadmap
+
+Thesis writing proceeds in parallel with application development.
+
+Milestone 11 closed the functional authoring work planned before thesis preparation. The next phase is focused interface readiness and screenshot preparation.
+
+1. **UI refinement and interface readiness**
+   - Improve visual consistency and navigation across accepted functionality.
+   - Prepare coherent interfaces for remaining instructor and administrator features.
+   - Permit temporary frontend-only or partially integrated interfaces for unfinished features during explicitly approved checkpoints. Identify mock data and simulated writes in source and documentation, and preserve accepted API-backed workflows.
+
+2. **Thesis Screenshot Readiness**
+   - Prepare representative development data and screenshot-ready workflows.
+   - Verify presentation quality and preserve accepted functional behavior.
+   - Identify which interfaces are functional, partially integrated, prototype-only or deferred.
+   - Screenshot readiness does not establish functional MVP completion.
+
+3. **Post-submission functional development**
+   - Complete remaining essential authoring and administration integrations.
+   - Prioritize presentation and demonstration requirements.
+   - Continue deferred functionality according to remaining time and implementation cost.
+
+Existing project requirements, backend authorization, validation, security and data-integrity safeguards continue to apply.
+
+Deletion, reordering, lesson attachments, assessment authoring, question-bank management, coding-problem authoring and other outstanding features remain deferred until explicitly selected.
+
 ## Completed and verified
 
 ### Student Assignment Submission
@@ -312,8 +340,21 @@ Accepted implementation revision `a32c9d5eedb4c49586232749b27c2ee05725b3be`. Mil
 - **Final browser verification.** The original chat hit a Windows missing-path/kernel-assets initialization error. The built-in browser initialized in a fresh chat and reached the disposable environment. Cards showed **No activities**, **1 activity** and **2 activities**, with immediate refresh on save. Exact recovery after a module switch refreshed the original count from two to three. Recovery after signing back in kept the already-counted committed creation at four. Delayed creation left the destination module unchanged and showed no save notice in the student portal. Lesson selectors stayed disabled during a held save and the selected lesson was preserved after timeout. A reserved-operation conflict blocked ordinary creation until explicitly cleared. The API log recorded no creation POST from clearing. The checkpoint made no project changes and did not repeat suites, builds or transport checks.
 - **Accepted browser limits.** A completed lesson selection switch during a delayed response, a delayed recovery response after a context change, forced session-storage write failure and a same-ID different-payload browser conflict remain unexercised. Source review traced storage failure to an in-memory copy of the UUID and payload and a reload warning. Failed storage updates or removal can leave older pending data after reload. Recovery requires the original operation identity and cannot be guaranteed after closing the tab, changing devices or losing that identity. These limits are nonblocking for the MVP. [Lesson management contracts](docs/project-context/ARCHITECTURE.md#instructor-lesson-management)
 
+## Milestone 11 verification and acceptance
+
+Accepted implementation revision `9ade1733a30f3761009a1e3b96ac2b0924de2b8d`.
+
+The owned Activities panel supports assignment creation with submission settings and availability, owner-authorized detail, atomic title and Markdown edits, and independent publication. Creation atomically persists the activity, Assignment subtype and durable identity under the append lock shared with lessons. Exact recovery and explicit same-ID retry support at most one committed logical creation per module and operation ID. HTTP delivery can repeat or fail. Student participation, private attachments, historical owner review, grading and student grade retrieval remain available under the existing access rules. Both accepts text alone, files alone, or a combination. Submission mode, text and file restrictions and availability are fixed after creation. Post-creation settings editing, deletion, resource attachments, withdrawal, reordering, advanced grading and other activity authoring remain deferred.
+
+- **Operator manual acceptance.** In a disposable course, the operator created a Both assignment with default submission restrictions. It started unpublished at the server-assigned append position, showed persisted settings read-only and rendered the Markdown preview. After publication, an enrolled student uploaded a file, confirmed its persistence and finalized with text and the attachment. The owner reviewed and graded the submission. The student received 99.25/100 and matching feedback. Both student and instructor attachment downloads worked. Unpublication interrupted student access while historical owner review remained available. Republication restored student access, saved work, score and feedback.
+- **Automated verification.** Backend Release and Vite production builds passed. The database-free suite passed 227 tests with three opt-in Docker skips. The guarded PostgreSQL suite passed 230 tests with zero skips. TypeScript reported the same 88 existing diagnostics before and after, with identical files, codes and messages. EF reported no pending model changes. The existing migrations applied successfully through `dotnet ef database update` on a fresh disposable database. No Milestone 11 migration was required. Judge execution stayed disabled and Gate C was not repeated. Closure did not rerun the suites or builds.
+- **Built-in browser.** The owner created an unpublished Both assignment with text and file limits, edited its Markdown, and published it. The enrolled student uploaded a text file, reopened the saved draft after reload, and finalized with text and the file. The owner reviewed the final work and saved 91.25 with feedback. The student saw both and downloaded the original file. Its SHA-256 matched the upload.
+- **Built-in browser recovery.** With the module append lock held in the disposable database, the instructor switched modules during an in-flight creation. The original request and a newer unsent title survived same-tab reload. Exact check reported a miss while the operation was pending. Explicit same-ID retry confirmed the assignment and refreshed the originating module count from five to six. PostgreSQL showed one activity, one subtype and no row for the newer unsent draft. [Authoring contracts](docs/project-context/ARCHITECTURE.md#instructor-assignment-authoring)
+- **Recovery limits.** Assignment-specific committed-response-loss injection and forced browser storage failure were not exercised. The controlled transport evidence from 10C is recorded separately. Source review shows that storage failures fall back to memory with a reload warning. Failed storage updates or removal can leave older data after reload. Recovery requires the original operation ID and can be lost when the tab closes or the device changes. [Frontend recovery](docs/project-context/FRONTEND_MAP.md#instructor-assignment-authoring)
+
 ## Current known issues
 
+- PostgreSQL rejected generated SQL scripts during Milestone 11 verification setup due to syntax errors in historical migrations. Direct `dotnet ef database update` applied the existing migrations successfully to a fresh disposable database. Generated-script execution remains a tooling issue to investigate.
 - The frontend TypeScript baseline is 88 existing diagnostics across course workspace, activity, admin, assessment, shared UI and legacy mock-data code. The Vite production build succeeds.
 - Several frontend API modules/pages still use stale DTOs, missing methods, or backend routes that do not exist.
 - The workspace appears to issue duplicate course, module, and activity GET requests during development. The cause is unconfirmed and investigation is deferred.
@@ -329,12 +370,12 @@ Accepted implementation revision `a32c9d5eedb4c49586232749b27c2ee05725b3be`. Mil
 
 ## Deferred features
 
-- Lesson attachments, deletion, reordering, other activity authoring and student progress tracking remain deferred.
+- Lesson attachments, activity deletion and reordering, and student progress tracking remain deferred.
 - Assignment grade deletion and student UI for draft attachment removal, draft cancellation and finalized-submission withdrawal remain deferred.
 - Assessment and question-group authoring, question-bank management, instructor review, detailed student attempt history and answer review, and background assessment expiry. Optional drag-and-drop, matching, ordering and coding question types remain unsupported.
 - Course-level coding problem listings, submission history, custom-input Run, additional languages, coding problem availability windows, and instructor coding authoring.
 - Assignment and Assessment labels can be difficult to distinguish. Consider distinct activity-type icons, colors, or student-facing terminology during post-MVP refinement.
-- Instructor assignment authoring, admin reporting, activity feed, announcements, and gradebook.
+- Post-creation assignment submission settings editing, admin reporting, activity feed, announcements, and gradebook.
 
 ## Important development context
 
