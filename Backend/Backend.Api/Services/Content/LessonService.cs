@@ -115,8 +115,7 @@ public class LessonService(
             return Result.Failure<ManagedLessonResponse>(ResultError.NotFound);
 
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-        var lockKey = FormattableString.Invariant($"vp-lms:activity-append:{moduleId}");
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0))", ct);
+        await ActivityService.LockAppendAsync(db, moduleId, ct);
         if (!await module.AnyAsync(ct))
             return Result.Failure<ManagedLessonResponse>(ResultError.NotFound);
 

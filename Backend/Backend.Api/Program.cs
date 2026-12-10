@@ -242,6 +242,7 @@ app.AddEnrollmentEndpoints();
 app.AddModuleEndpoints();
 app.AddLessonEndpoints();
 app.AddAssignmentEndpoints();
+app.AddAssignmentManagementEndpoints();
 app.AddFileEndpoints();
 app.AddAssessmentEndpoints();
 app.AddUserEndpoints();

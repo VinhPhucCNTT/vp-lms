@@ -42,7 +42,15 @@ public class ActivityService(
     internal static IQueryable<CourseActivity> InstructorListActivities(AppDbContext db) => db.CourseActivities
         .AsNoTracking()
         .Where(a => a.Type != ActivityType.Lesson || (a.Lesson != null && a.Assignment == null &&
+            a.Assessment == null && a.Problem == null))
+        .Where(a => a.Type != ActivityType.Assignment || (a.Assignment != null && a.Lesson == null &&
             a.Assessment == null && a.Problem == null));
+
+    internal static Task LockAppendAsync(AppDbContext db, long moduleId, CancellationToken ct)
+    {
+        var key = FormattableString.Invariant($"vp-lms:activity-append:{moduleId}");
+        return db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))", ct);
+    }
 
     public async Task<ActivityDetailResponse?> GetActivityByIdAsync(long activityId, CancellationToken ct = default)
     {

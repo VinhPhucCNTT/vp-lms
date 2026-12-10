@@ -33,6 +33,10 @@ public sealed class InstructorLessonManagementTests(WorkspaceApiFactory api)
         await using (var db = await api.OpenDbAsync())
         {
             var module = await db.CourseModules.SingleAsync(m => m.Id == data.MainModule.Id);
+            db.Assignments.Add(new Assignment
+            {
+                ActivityId = data.SecondActivity.Id, SubmissionType = SubmissionType.Text, InstructionsMD = "Assignment"
+            });
             module.Activities.Add(new CourseActivity { Title = "Draft problem", Type = ActivityType.Problem, OrderIndex = 21 });
             module.Activities.Add(new CourseActivity
             {
@@ -262,7 +266,7 @@ public sealed class InstructorLessonManagementTests(WorkspaceApiFactory api)
             Assert.True(response.Headers.CacheControl!.Private);
             Assert.True(response.Headers.CacheControl.NoStore);
             var list = (await response.Content.ReadFromJsonAsync<PaginatedResponse<InstructorActivityResponse>>())!;
-            Assert.Equal(3, list.MaxCount);
+            Assert.Equal(2, list.MaxCount);
             var row = Assert.Single(list.Data);
             Assert.Equal(ActivityType.Assessment, row.Type);
             Assert.False(row.IsPublished);

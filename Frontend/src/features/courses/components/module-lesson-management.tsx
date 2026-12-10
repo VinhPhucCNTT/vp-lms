@@ -9,6 +9,7 @@ import { ActivityType } from "@/features/activity/activity-api";
 import { ApiError, getBaseUrl, getToken } from "@/lib/api-client";
 import { ErrorState, LoadingState } from "@/shared/components/api-states";
 import { MarkdownContent } from "@/shared/components/markdown-content";
+import { ModuleAssignmentAuthoring, type AssignmentSelection } from "./module-assignment-authoring";
 import {
   lessonCreationSchema, lessonManagementApi, lessonTextSchema, maxMarkdownLength,
   type LessonText, type ManagedActivityPage, type ManagedLesson,
@@ -84,12 +85,19 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [assignmentBusy, setAssignmentBusy] = useState(false);
+  const [assignmentSelection, setAssignmentSelection] = useState<AssignmentSelection>(null);
   const mounted = useRef(false);
   const inFlight = useRef(false);
   const listRead = useRef<AbortController | null>(null);
   const active = useCallback(() => mounted.current && getToken() === token, [token]);
-  const disabled = parentBusy || busy;
+  const disabled = parentBusy || busy || assignmentBusy;
   const writesBlocked = disabled || unconfirmed;
+
+  function selectAssignment(selection: AssignmentSelection) {
+    setAssignmentSelection(selection);
+    if (selection !== null) setSelectedId(null);
+  }
 
   const refresh = useCallback(async () => {
     if (!active()) return;
@@ -164,7 +172,7 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
   }
 
   async function run(action: () => Promise<void>) {
-    if (!active() || inFlight.current || parentBusy) return;
+    if (!active() || inFlight.current || parentBusy || assignmentBusy) return;
     inFlight.current = true;
     setBusy(true);
     setError("");
@@ -349,8 +357,14 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
         </div>
         {row.type === ActivityType.Lesson && <Button type="button" variant="outline" disabled={writesBlocked}
           aria-pressed={row.id === selectedId} onClick={() => {
-            if (!inFlight.current) setSelectedId(row.id);
+            if (!inFlight.current) {
+              setAssignmentSelection(null);
+              setSelectedId(row.id);
+            }
           }}>Open lesson</Button>}
+        {row.type === ActivityType.Assignment && <Button type="button" variant="outline" disabled={writesBlocked}
+          aria-pressed={typeof assignmentSelection === "object" && assignmentSelection?.id === row.id}
+          onClick={() => selectAssignment({ id: row.id })}>Open assignment</Button>}
       </li>)}
     </ul>}
     {pages > 1 && <nav className="flex flex-wrap items-center gap-3" aria-label="Activity pages">
@@ -358,6 +372,12 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
       <span className="text-sm">Page {page} of {pages}</span>
       <Button type="button" variant="outline" disabled={disabled || loading || page >= pages} onClick={() => setPage(page + 1)}>Next</Button>
     </nav>}
+    <ModuleAssignmentAuthoring courseId={courseId} moduleId={moduleId} accountId={accountId} token={token}
+      disabled={parentBusy || busy || unconfirmed} parentsPublished={parentsPublished} selection={assignmentSelection}
+      onSelect={selectAssignment} onBusy={setAssignmentBusy} onSaved={(created) => {
+        void refresh();
+        if (created) onCreationConfirmed();
+      }} />
     {selectedId && !lesson && !detailError && <LoadingState label="Loading lesson..." />}
     {detailError && <ErrorState message={detailError} onRetry={disabled || !selectedId ? undefined : () => {
       if (unconfirmed) checkSaved(selectedId);
