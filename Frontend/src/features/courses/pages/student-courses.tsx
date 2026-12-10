@@ -76,16 +76,20 @@ export function StudentCourses() {
 
   const totalPages = data ? Math.max(1, Math.ceil(data.maxCount / data.pageSize)) : 1;
 
-  if (loading) return <LoadingState label="Loading your courses..." />;
-  if (error) return <ErrorState message={error} onRetry={reload} />;
+  const heading = <PageHeader
+    title="My Courses"
+    description="Courses you are enrolled in"
+    breadcrumbs={[{ label: "Dashboard", href: "/student" }, { label: "My Courses" }]}
+  />;
+
+  if (loading || error) return <div className="space-y-6">
+    {heading}
+    {loading ? <LoadingState label="Loading your courses..." /> : <ErrorState message={error ?? ""} onRetry={reload} />}
+  </div>;
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="My Courses"
-        description="Courses you are enrolled in"
-        breadcrumbs={[{ label: "Dashboard", href: "/student" }, { label: "My Courses" }]}
-      />
+      {heading}
 
       <div className="relative flex-1 max-w-md">
         <SearchIcon className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />

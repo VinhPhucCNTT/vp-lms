@@ -2,15 +2,11 @@ import * as React from "react";
 import { useParams, Link } from "react-router-dom";
 import {
   ArrowLeftIcon,
-  PlusIcon,
-  Trash2Icon,
-  GripVerticalIcon,
   ClockIcon,
   TrophyIcon,
   UsersIcon,
   CheckCircleIcon,
   EyeIcon,
-  SaveIcon,
   AlertCircleIcon,
   ClipboardListIcon,
   SettingsIcon,
@@ -34,23 +30,18 @@ import {
   getAssessmentLinks,
   getAttemptsByAssessment,
   questionTypeLabels,
-  getQuestionById,
 } from "@/shared/data/question-bank";
 import { students } from "@/shared/data/users";
-import { QuestionPickerDialog } from "../components/question-picker-dialog";
-import { QuestionAnswerRenderer } from "../components/question-answer-renderer";
 import { questionTypeIconMap } from "../components/question-answer-renderer";
 import { cn } from "@/lib/utils";
-import type { Assessment, Question } from "@/types";
+import type { Assessment } from "@/types";
 
 export function InstructorAssessmentManage() {
   const { assessmentId } = useParams<{ assessmentId: string }>();
   const assessment = assessments.find((a) => a.id === assessmentId);
   const course = assessment ? courses.find((c) => c.id === "cs-101") : null;
 
-  const [pickerOpen, setPickerOpen] = React.useState(false);
   const [draft, setDraft] = React.useState<Assessment | null>(assessment ?? null);
-  const [saved, setSaved] = React.useState(false);
 
   const linkedQuestions = assessment ? getQuestionsByAssessment(assessment.id) : [];
   const links = assessment ? getAssessmentLinks(assessment.id) : [];
@@ -78,16 +69,6 @@ export function InstructorAssessmentManage() {
     ? gradedAttempts.reduce((s, a) => s + ((a.score ?? 0) / a.maxScore) * 100, 0) / gradedAttempts.length
     : 0;
 
-  const handleAddQuestions = (questionIds: string[]) => {
-    // In a real app, this would call the backend. Here we just close.
-    setPickerOpen(false);
-  };
-
-  const handleSave = () => {
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
-  };
-
   const updateDraft = (field: keyof Assessment, value: string | number | boolean) => {
     setDraft((prev) => prev ? { ...prev, [field]: value } : prev);
   };
@@ -102,13 +83,14 @@ export function InstructorAssessmentManage() {
           { label: "Assessments", href: "/instructor/assessments" },
           { label: assessment.title },
         ]}
-        actions={
+        actions={<>
+          <Badge variant="outline">Interface prototype · Sample data</Badge>
           <Button variant="outline" asChild>
             <Link to="/instructor/assessments">
               <ArrowLeftIcon className="size-4 mr-2" />Back
             </Link>
           </Button>
-        }
+        </>}
       />
 
       {/* Summary stat cards */}
@@ -266,20 +248,14 @@ export function InstructorAssessmentManage() {
             <CardHeader className="flex-row items-center justify-between">
               <div>
                 <CardTitle>Questions ({linkedQuestions.length})</CardTitle>
-                <CardDescription>Add, remove, and reorder questions</CardDescription>
+                <CardDescription>Question types and points for this sample assessment.</CardDescription>
               </div>
-              <Button onClick={() => setPickerOpen(true)}>
-                <PlusIcon className="size-4 mr-1" />Add from Bank
-              </Button>
             </CardHeader>
             <CardContent>
               {linkedQuestions.length === 0 ? (
                 <div className="py-12 text-center space-y-3">
                   <ClipboardListIcon className="size-10 text-muted-foreground mx-auto" />
-                  <p className="text-sm text-muted-foreground">No questions yet. Add some from the question bank.</p>
-                  <Button onClick={() => setPickerOpen(true)}>
-                    <PlusIcon className="size-4 mr-1" />Add Questions
-                  </Button>
+                  <p className="text-sm text-muted-foreground">This sample has no linked questions.</p>
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -289,7 +265,6 @@ export function InstructorAssessmentManage() {
                     return (
                       <div key={q.id} className="flex items-start gap-3 rounded-lg border p-3">
                         <div className="flex items-center gap-2 pt-1">
-                          <GripVerticalIcon className="size-4 text-muted-foreground cursor-grab" />
                           <span className="text-xs font-medium text-muted-foreground w-6">{i + 1}</span>
                         </div>
                         <div className="flex-1 min-w-0 space-y-1">
@@ -312,9 +287,6 @@ export function InstructorAssessmentManage() {
                           </div>
                           <p className="text-xs text-muted-foreground line-clamp-1">{q.text}</p>
                         </div>
-                        <Button variant="ghost" size="icon" className="size-8 shrink-0">
-                          <Trash2Icon className="size-3.5 text-destructive" />
-                        </Button>
                       </div>
                     );
                   })}
@@ -323,12 +295,6 @@ export function InstructorAssessmentManage() {
             </CardContent>
           </Card>
 
-          <QuestionPickerDialog
-            open={pickerOpen}
-            onOpenChange={setPickerOpen}
-            onAdd={handleAddQuestions}
-            excludeIds={linkedQuestions.map((q) => q.id)}
-          />
         </TabsContent>
 
         {/* Settings Tab */}
@@ -336,7 +302,7 @@ export function InstructorAssessmentManage() {
           <Card>
             <CardHeader>
               <CardTitle>Assessment Settings</CardTitle>
-              <CardDescription>Edit the configuration of this assessment</CardDescription>
+              <CardDescription>Try changes locally. The preview resets when you leave this page.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
               <div className="space-y-2">
@@ -411,11 +377,7 @@ export function InstructorAssessmentManage() {
                 </div>
               </div>
               <div className="flex justify-end gap-2">
-                <Button variant="outline">Cancel</Button>
-                <Button onClick={handleSave}>
-                  <SaveIcon className="size-4 mr-1" />
-                  {saved ? "Saved!" : "Save Changes"}
-                </Button>
+                <Button variant="outline" onClick={() => setDraft(assessment)}>Reset preview</Button>
               </div>
             </CardContent>
           </Card>
@@ -426,7 +388,7 @@ export function InstructorAssessmentManage() {
           <Card>
             <CardHeader>
               <CardTitle>Student Attempts ({submittedAttempts.length})</CardTitle>
-              <CardDescription>Review and grade student submissions</CardDescription>
+              <CardDescription>Open sample attempts to inspect their answers and scoring details.</CardDescription>
             </CardHeader>
             <CardContent>
               {submittedAttempts.length === 0 ? (

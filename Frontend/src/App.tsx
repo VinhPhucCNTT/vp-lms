@@ -12,7 +12,8 @@ import { AdminLayout } from "@/shared/layouts/admin-layout";
 
 import { StudentDashboard } from "@/features/dashboard/pages/student-dashboard";
 import { InstructorDashboard } from "@/features/dashboard/pages/instructor-dashboard";
-import { AdminDashboard } from "@/features/admin/pages/admin-dashboard";
+import { AdminDashboard, AdminUnavailable } from "@/features/admin/pages/admin-dashboard";
+import { AdminCourseCatalog } from "@/features/admin/pages/admin-course-catalog";
 
 import { StudentCourses } from "@/features/courses/pages/student-courses";
 import { CourseWorkspace } from "@/features/courses/pages/course-workspace";
@@ -39,7 +40,6 @@ import { QuestionBankList } from "@/features/assessments/pages/question-bank-lis
 import { QuestionBankDetail } from "@/features/assessments/pages/question-bank-detail";
 
 import { UserManagement } from "@/features/admin/pages/user-management";
-import { AdminReports } from "@/features/admin/pages/admin-reports";
 import { AdminAuditLog } from "@/features/admin/pages/admin-audit-log";
 
 function RootRedirect() {
@@ -95,10 +95,10 @@ function App() {
                 <Route path="/admin" element={<AdminLayout />}>
                   <Route index element={<AdminDashboard />} />
                   <Route path="users" element={<UserManagement />} />
-                  <Route path="courses" element={<AdminDashboard />} />
-                  <Route path="reports" element={<AdminReports />} />
+                  <Route path="courses" element={<AdminCourseCatalog />} />
+                  <Route path="reports" element={<AdminUnavailable title="Reports" />} />
                   <Route path="audit" element={<AdminAuditLog />} />
-                  <Route path="settings" element={<AdminDashboard />} />
+                  <Route path="settings" element={<AdminUnavailable title="Settings" />} />
                 </Route>
               </Route>
               <Route path="*" element={<Navigate to="/" replace />} />

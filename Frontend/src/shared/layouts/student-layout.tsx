@@ -1,17 +1,16 @@
 import * as React from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
-import { LayoutDashboardIcon, BookOpenIcon, ListTodoIcon, CompassIcon, BellIcon, LogOutIcon, ChevronDownIcon, ClipboardListIcon } from "lucide-react";
+import { LayoutDashboardIcon, BookOpenIcon, FileTextIcon, CompassIcon, LogOutIcon, ChevronDownIcon, ClipboardListIcon } from "lucide-react";
 import { useAuth } from "@/features/auth/auth-context";
 import { ModeToggle } from "@/components/theme-toggle";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, SidebarInset } from "@/components/ui/sidebar";
 import { Separator } from "@/components/ui/separator";
 
 const navigation = [
-  { title: "Dashboard", url: "/student", icon: LayoutDashboardIcon },
-  { title: "Activity", url: "/student/activity", icon: ListTodoIcon },
+  { title: "Dashboard", url: "/student", icon: LayoutDashboardIcon, exact: true },
+  { title: "Assignments", url: "/student/assignments", icon: FileTextIcon },
   { title: "My Courses", url: "/student/courses", icon: BookOpenIcon },
   { title: "Assessments", url: "/student/assessments", icon: ClipboardListIcon },
   { title: "Explore", url: "/student/explore", icon: CompassIcon },
@@ -41,16 +40,18 @@ export function StudentLayout() {
             <SidebarGroupLabel>Navigation</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
-                {navigation.map((item) => (
-                  <SidebarMenuItem key={item.title}>
-                    <SidebarMenuButton asChild isActive={location.pathname === item.url} tooltip={item.title}>
-                      <Link to={item.url}>
+                {navigation.map((item) => {
+                  const active = location.pathname === item.url || (!item.exact && location.pathname.startsWith(`${item.url}/`));
+                  return <SidebarMenuItem key={item.title}>
+                    <SidebarMenuButton asChild isActive={active} tooltip={item.title}>
+                      <Link to={item.url} aria-current={active ? "location" : undefined}
+                        className="aria-[current=location]:bg-sidebar-accent aria-[current=location]:font-medium aria-[current=location]:text-sidebar-accent-foreground">
                         <item.icon className="size-4" />
                         <span>{item.title}</span>
                       </Link>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
-                ))}
+                })}
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
@@ -85,10 +86,6 @@ export function StudentLayout() {
         <header className="flex h-14 items-center justify-between border-b px-4 lg:px-6">
           <div className="flex items-center gap-2"><SidebarTrigger /></div>
           <div className="flex items-center gap-2">
-            <Button variant="ghost" size="icon" className="relative">
-              <BellIcon className="size-4" />
-              <span className="absolute -top-1 -right-1 size-4 rounded-full bg-destructive text-[10px] font-medium text-destructive-foreground flex items-center justify-center">3</span>
-            </Button>
             <ModeToggle />
           </div>
         </header>

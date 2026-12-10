@@ -2,11 +2,8 @@ import * as React from "react";
 import { useParams, Link } from "react-router-dom";
 import {
   ArrowLeftIcon,
-  PlusIcon,
-  Trash2Icon,
-  Share2Icon,
   LockIcon,
-  EditIcon,
+  LibraryIcon,
   AlertCircleIcon,
   EyeIcon,
   EyeOffIcon,
@@ -17,13 +14,12 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { PageHeader } from "@/shared/components/page-header";
 import {
-  questionBanks,
   getQuestionsByBank,
   questionTypeLabels,
   getBankById,
 } from "@/shared/data/question-bank";
-import { instructors, students } from "@/shared/data/users";
-import { QuestionAnswerRenderer, questionTypeIconMap } from "../components/question-answer-renderer";
+import { instructors } from "@/shared/data/users";
+import { questionTypeIconMap } from "../components/question-answer-renderer";
 import { useAuth } from "@/features/auth/auth-context";
 import { cn } from "@/lib/utils";
 
@@ -71,13 +67,14 @@ export function QuestionBankDetail() {
           { label: "Question Banks", href: "/instructor/question-banks" },
           { label: bank.name },
         ]}
-        actions={
+        actions={<>
+          <Badge variant="outline">Interface prototype · Sample data</Badge>
           <Button variant="outline" asChild>
             <Link to="/instructor/question-banks">
               <ArrowLeftIcon className="size-4 mr-2" />Back
             </Link>
           </Button>
-        }
+        </>}
       />
 
       {/* Bank info banner */}
@@ -88,24 +85,14 @@ export function QuestionBankDetail() {
               "flex size-10 items-center justify-center rounded-lg",
               isOwner ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"
             )}>
-              {isOwner ? <EditIcon className="size-5" /> : <LockIcon className="size-5" />}
+              {isOwner ? <LibraryIcon className="size-5" /> : <LockIcon className="size-5" />}
             </div>
             <div>
               <p className="text-sm font-medium">
-                {isOwner ? "You own this bank" : `Shared by ${owner?.firstName} ${owner?.lastName}`}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {isOwner
-                  ? "You can add, edit, and share questions in this bank."
-                  : "You have read-only access to questions in this bank."}
+                {isOwner ? "Owned sample bank" : `Sample bank shared by ${owner?.firstName} ${owner?.lastName}`}
               </p>
             </div>
           </div>
-          {isOwner && (
-            <Button variant="outline">
-              <Share2Icon className="size-4 mr-2" />Share
-            </Button>
-          )}
         </CardContent>
       </Card>
 
@@ -130,26 +117,14 @@ export function QuestionBankDetail() {
         <CardHeader className="flex-row items-center justify-between">
           <div>
             <CardTitle>Questions ({bankQuestions.length})</CardTitle>
-            <CardDescription>
-              {isOwner ? "Add, edit, and manage questions in this bank" : "View questions in this shared bank"}
-            </CardDescription>
+            <CardDescription>Expand a question to preview its sample answers.</CardDescription>
           </div>
-          {isOwner && (
-            <Button>
-              <PlusIcon className="size-4 mr-1" />New Question
-            </Button>
-          )}
         </CardHeader>
         <CardContent>
           {bankQuestions.length === 0 ? (
             <div className="py-12 text-center space-y-3">
               <AlertCircleIcon className="size-10 text-muted-foreground mx-auto" />
               <p className="text-sm text-muted-foreground">No questions in this bank yet.</p>
-              {isOwner && (
-                <Button>
-                  <PlusIcon className="size-4 mr-1" />Add First Question
-                </Button>
-              )}
             </div>
           ) : (
             <div className="space-y-2">
@@ -189,14 +164,10 @@ export function QuestionBankDetail() {
                         )}
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
-                        <Button variant="ghost" size="sm" onClick={() => toggleExpand(q.id)}>
+                        <Button variant="ghost" size="sm" aria-expanded={isExpanded}
+                          aria-label={`Preview ${q.title}`} onClick={() => toggleExpand(q.id)}>
                           {isExpanded ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
                         </Button>
-                        {isOwner && (
-                          <Button variant="ghost" size="icon" className="size-8">
-                            <Trash2Icon className="size-3.5 text-destructive" />
-                          </Button>
-                        )}
                       </div>
                     </div>
                     {isExpanded && (

@@ -4,10 +4,10 @@ import { ArrowLeftIcon } from "lucide-react";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ApiError, getToken } from "@/lib/api-client";
 import { ErrorState, LoadingState } from "@/shared/components/api-states";
 import { courseApi, courseCreateSchema, type CourseCreateRequest, type CourseSetResponse } from "../api/course-api";
@@ -32,6 +32,8 @@ function CourseManagement({ token, courseId, created }: { token: string; courseI
   const [uncertain, setUncertain] = useState(false);
   const [notice, setNotice] = useState(created ? "Course created." : "");
   const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState("content");
+  const [contentNeedsAttention, setContentNeedsAttention] = useState(false);
   const mounted = useRef(false);
   const pending = useRef(false);
   const read = useRef<AbortController | null>(null);
@@ -137,14 +139,14 @@ function CourseManagement({ token, courseId, created }: { token: string; courseI
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {back}
       <div className="space-y-2">
+        <h1 className="break-words text-2xl font-bold tracking-tight">{course.title}</h1>
         <div className="flex flex-wrap gap-2">
-          <Badge variant="secondary">{course.isPublished ? "Published" : "Unpublished"}</Badge>
+          <Badge variant={course.isPublished ? "success" : "outline"}>{course.isPublished ? "Published" : "Unpublished"}</Badge>
           <Badge variant="outline">Enrollment {course.enrollmentOpen ? "open" : "closed"}</Badge>
         </div>
-        <h1 className="text-2xl font-bold tracking-tight">{course.title}</h1>
         {course.backgroundFileId && <CourseBackground fileId={course.backgroundFileId} className="h-28 w-full rounded-md object-cover" />}
       </div>
       {notice && <p role="status" className="text-sm">{notice}</p>}
@@ -153,65 +155,82 @@ function CourseManagement({ token, courseId, created }: { token: string; courseI
       {readState === "failed" && <ErrorState message={notice ? "The change was saved, but refreshing the course failed." : "Could not confirm the stored course."}
         onRetry={refresh} />}
       {busy && <p role="status" className="text-sm text-muted-foreground">Saving or checking the course...</p>}
-      <Card>
-        <CardHeader><CardTitle>Course details</CardTitle></CardHeader>
-        <CardContent>
-          <form onSubmit={save} className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="course-title">Title</Label>
-              <Input id="course-title" required maxLength={200} value={title} disabled={busy}
-                onChange={(event) => setDraft((previous) => ({ ...previous, title: event.target.value }))} />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="course-description">Description (optional)</Label>
-              <Textarea id="course-description" maxLength={10000} value={description} disabled={busy}
-                onChange={(event) => setDraft((previous) => ({ ...previous, description: event.target.value }))} />
-            </div>
-            {uncertain && readState === "ready" && (
-              <div role="status" className="space-y-1 text-sm text-muted-foreground">
-                <p>Stored course checked. Review its saved values before trying again.</p>
-                {pendingEdit && <p>Saved description — {course.description || "Empty"}</p>}
+      <Tabs value={tab} onValueChange={setTab} className="space-y-4">
+        <TabsList aria-label="Course management">
+          <TabsTrigger value="content">Course content</TabsTrigger>
+          <TabsTrigger value="settings">Course settings</TabsTrigger>
+        </TabsList>
+        {tab === "settings" && contentNeedsAttention && <div role="status" className="flex flex-wrap items-center gap-3 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+          <span>A module or activity change needs confirmation.</span>
+          <Button size="sm" variant="outline" onClick={() => setTab("content")}>Review course content</Button>
+        </div>}
+        {tab === "content" && uncertain && <div role="status" className="flex flex-wrap items-center gap-3 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+          <span>A course settings change needs review.</span>
+          <Button size="sm" variant="outline" onClick={() => setTab("settings")}>Review course settings</Button>
+        </div>}
+        {/* Keep the management tree mounted while settings are visible. */}
+        <TabsContent value="content" forceMount className="data-[state=inactive]:hidden">
+          <CourseModuleManagement courseId={courseId} accountId={course.instructorId} token={token} courseBusy={disabled}
+            coursePublished={course.isPublished} onRecoveryChange={setContentNeedsAttention} />
+        </TabsContent>
+        <TabsContent value="settings" forceMount className="space-y-6 data-[state=inactive]:hidden">
+          <section className="space-y-4" aria-labelledby="course-details-heading">
+            <h2 id="course-details-heading" className="text-lg font-semibold">Course details</h2>
+            <form onSubmit={save} className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="course-title">Title</Label>
+                <Input id="course-title" required maxLength={200} value={title} disabled={busy}
+                  onChange={(event) => setDraft((previous) => ({ ...previous, title: event.target.value }))} />
               </div>
-            )}
-            <Button type="submit" disabled={disabled || !pendingEdit}>Save details</Button>
-          </form>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardHeader><CardTitle>Publication and enrollment</CardTitle></CardHeader>
-        <CardContent className="flex flex-wrap gap-3">
-          {course.isPublished ? (
-            <AlertDialog>
-              <AlertDialogTrigger asChild><Button variant="outline" disabled={disabled}>Unpublish course</Button></AlertDialogTrigger>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>Unpublish this course?</AlertDialogTitle>
-                  <AlertDialogDescription>
-                    Students will lose access to the course and its activities. Existing enrollments, submissions and grades are retained.
-                    In-progress activities may be interrupted. Assessment deadlines continue to apply.
-                  </AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>Cancel</AlertDialogCancel>
-                  <AlertDialogAction variant="destructive"
-                    onClick={() => void mutate(() => courseApi.setPublication(courseId, false), "Course unpublished.")}>
-                    Unpublish course
-                  </AlertDialogAction>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
-          ) : (
-            <Button variant="outline" disabled={disabled}
-              onClick={() => void mutate(() => courseApi.setPublication(courseId, true), "Course published.")}>Publish course</Button>
-          )}
-          <Button variant="outline" disabled={disabled} onClick={() => {
-            const open = !course.enrollmentOpen;
-            void mutate(() => courseApi.updateCourse(courseId, { enrollmentOpen: open }), open ? "Enrollment opened." : "Enrollment closed.");
-          }}>{course.enrollmentOpen ? "Close enrollment" : "Open enrollment"}</Button>
-        </CardContent>
-      </Card>
-      <CourseModuleManagement courseId={courseId} accountId={course.instructorId} token={token} courseBusy={disabled}
-        coursePublished={course.isPublished} />
+              <div className="space-y-2">
+                <Label htmlFor="course-description">Description (optional)</Label>
+                <Textarea id="course-description" maxLength={10000} value={description} disabled={busy}
+                  onChange={(event) => setDraft((previous) => ({ ...previous, description: event.target.value }))} />
+              </div>
+              {uncertain && readState === "ready" && (
+                <div role="status" className="space-y-1 text-sm text-muted-foreground">
+                  <p>Stored course checked. Review its saved values before trying again.</p>
+                  {pendingEdit && <p>Saved description — {course.description || "Empty"}</p>}
+                </div>
+              )}
+              <Button type="submit" disabled={disabled || !pendingEdit}>Save details</Button>
+            </form>
+          </section>
+          <section className="space-y-3 border-t pt-5" aria-labelledby="course-availability-heading">
+            <h2 id="course-availability-heading" className="text-lg font-semibold">Publication and enrollment</h2>
+            <div className="flex flex-wrap gap-3">
+              {course.isPublished ? (
+                <AlertDialog>
+                  <AlertDialogTrigger asChild><Button variant="outline" disabled={disabled}>Unpublish course</Button></AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>Unpublish this course?</AlertDialogTitle>
+                      <AlertDialogDescription>
+                        Students will lose access to the course and its activities. Existing enrollments, submissions and grades are retained.
+                        In-progress activities may be interrupted. Assessment deadlines continue to apply.
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>Cancel</AlertDialogCancel>
+                      <AlertDialogAction variant="destructive"
+                        onClick={() => void mutate(() => courseApi.setPublication(courseId, false), "Course unpublished.")}>
+                        Unpublish course
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+              ) : (
+                <Button variant="outline" disabled={disabled}
+                  onClick={() => void mutate(() => courseApi.setPublication(courseId, true), "Course published.")}>Publish course</Button>
+              )}
+              <Button variant="outline" disabled={disabled} onClick={() => {
+                const open = !course.enrollmentOpen;
+                void mutate(() => courseApi.updateCourse(courseId, { enrollmentOpen: open }), open ? "Enrollment opened." : "Enrollment closed.");
+              }}>{course.enrollmentOpen ? "Close enrollment" : "Open enrollment"}</Button>
+            </div>
+          </section>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

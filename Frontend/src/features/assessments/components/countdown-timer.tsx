@@ -51,9 +51,9 @@ export function CountdownTimer({ startTime, durationMinutes, expiresAt, serverNo
       className={cn(
         "flex items-center gap-2 rounded-lg border px-3 py-2 font-mono text-sm font-medium tabular-nums",
         isCritical
-          ? "border-destructive bg-destructive/5 text-destructive"
+          ? "border-destructive bg-destructive text-destructive-foreground"
           : isLow
-            ? "border-warning bg-warning/5 text-warning-foreground"
+            ? "border-warning bg-warning text-warning-foreground"
             : "border-border bg-muted/30 text-foreground",
         className
       )}

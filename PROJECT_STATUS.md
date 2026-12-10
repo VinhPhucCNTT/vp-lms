@@ -34,25 +34,7 @@ Milestone 8A.1 (Secure Coding Problem Foundation) is accepted. Milestone **8A.2 
 
 ## Near-term development roadmap
 
-Thesis writing proceeds in parallel with application development.
-
-Milestone 11 closed the functional authoring work planned before thesis preparation. The next phase is focused interface readiness and screenshot preparation.
-
-1. **UI refinement and interface readiness**
-   - Improve visual consistency and navigation across accepted functionality.
-   - Prepare coherent interfaces for remaining instructor and administrator features.
-   - Permit temporary frontend-only or partially integrated interfaces for unfinished features during explicitly approved checkpoints. Identify mock data and simulated writes in source and documentation, and preserve accepted API-backed workflows.
-
-2. **Thesis Screenshot Readiness**
-   - Prepare representative development data and screenshot-ready workflows.
-   - Verify presentation quality and preserve accepted functional behavior.
-   - Identify which interfaces are functional, partially integrated, prototype-only or deferred.
-   - Screenshot readiness does not establish functional MVP completion.
-
-3. **Post-submission functional development**
-   - Complete remaining essential authoring and administration integrations.
-   - Prioritize presentation and demonstration requirements.
-   - Continue deferred functionality according to remaining time and implementation cost.
+Milestone 11 closed the functional authoring work planned before thesis preparation. UI Readiness A and B are closed within the presentation scope recorded below. Application development is frozen for thesis finalization and submission. Remaining authoring and administration integrations are post-submission work.
 
 Existing project requirements, backend authorization, validation, security and data-integrity safeguards continue to apply.
 
@@ -352,16 +334,25 @@ The owned Activities panel supports assignment creation with submission settings
 - **Built-in browser recovery.** With the module append lock held in the disposable database, the instructor switched modules during an in-flight creation. The original request and a newer unsent title survived same-tab reload. Exact check reported a miss while the operation was pending. Explicit same-ID retry confirmed the assignment and refreshed the originating module count from five to six. PostgreSQL showed one activity, one subtype and no row for the newer unsent draft. [Authoring contracts](docs/project-context/ARCHITECTURE.md#instructor-assignment-authoring)
 - **Recovery limits.** Assignment-specific committed-response-loss injection and forced browser storage failure were not exercised. The controlled transport evidence from 10C is recorded separately. Source review shows that storage failures fall back to memory with a reload warning. Failed storage updates or removal can leave older data after reload. Recovery requires the original operation ID and can be lost when the tab closes or the device changes. [Frontend recovery](docs/project-context/FRONTEND_MAP.md#instructor-assignment-authoring)
 
+## UI Readiness A and B closure
+
+Closed on 2026-12-11. The operator visually accepted the student interfaces, instructor dashboard, My Courses, course creation dialog, submissions list and grading review, the instructor course-detail refinement, and the labeled instructor prototypes. The Milestone 11 functional baseline and its verification above remain accepted.
+
+- **UI Readiness A — Functional presentation.** The instructor dashboard uses the owned-course list alongside live statistics and pending reviews. The student dashboard removes the progress and notification placeholders, and navigation exposes Assignments. Course-list headings remain visible in loading and error states. Assignment cards omit raw Markdown excerpts, and workspace and standalone details avoid repeated leading assignment titles. The countdown uses clearer warning and critical colors. Built-in browser checks covered dashboards, navigation, workspace and editor entry points, representative error and empty states, review detail, and normal, warning and critical timer colors in both themes.
+- **Course detail and on-demand forms.** Course content opens to the module list. Course settings contains metadata, publication and enrollment controls. Add module, Add lesson and Add assignment reveal inline forms. Browser checks covered module and activity pagination, open and close behavior, tab switching, editable drafts, both Markdown previews, publication controls and read-only assignment settings. The final disabled assessment and coding actions were checked in the browser beside the working lesson and assignment actions. Existing API activity IDs remain separate from the prototype fixtures.
+- **Focused browser recovery.** In the disposable database, a pending assignment and a newer unsent draft survived activity collapse, tab switching and same-tab reload. The recovery prompt remained discoverable. Exact check and same-ID retry raised the authoritative count from **five to six**. The count stayed at six after reload. An independent PostgreSQL query found one activity row, one assignment row and zero rows for the unsent draft.
+- **UI Readiness B — Instructor prototypes.** Assessment listing, management and attempt review use existing sample fixtures. Question Banks uses owned and shared examples with expandable questions. Coding Problems is a read-only sample catalog. Browser checks covered list and detail navigation, local previews, filters and prototype labels. The final graded attempt copy acknowledges the existing sample grade, and the preview offers no save action. Real assessment authoring, instructor assessment grading, question-bank persistence and coding authoring remain deferred.
+- **Administrator prototypes.** The dashboard, filtered user directory, audit log and read-only course catalog reuse sample fixtures. Reports and Settings show an unavailable state. The admin routes remain guarded. The browser redirected an instructor away from the admin user directory. An authorized administrator session was unavailable, so the four admin prototype pages and their navigation were checked in source only. Administrative CRUD, audit persistence and export, reporting and settings management remain unimplemented.
+- **Final verification.** Vite production build passed with the existing chunk-size warning. The TypeScript baseline progressed from 88 at Milestone 11 to 85, 69 and finally **51 existing diagnostics**. The final comparison against 69 removed 18 diagnostic sites, with zero changed or new sites after ignoring line movement. `git diff --check` passed. The closure used the disposable environment for browser checks and did not repeat backend suites, transport experiments or judge execution. The ordinary development database received no writes.
+
 ## Current known issues
 
 - PostgreSQL rejected generated SQL scripts during Milestone 11 verification setup due to syntax errors in historical migrations. Direct `dotnet ef database update` applied the existing migrations successfully to a fresh disposable database. Generated-script execution remains a tooling issue to investigate.
-- The frontend TypeScript baseline is 88 existing diagnostics across course workspace, activity, admin, assessment, shared UI and legacy mock-data code. The Vite production build succeeds.
+- The frontend TypeScript baseline is 51 existing diagnostics across course workspace, activity, assessment, shared UI and legacy fixture code. The Vite production build succeeds.
 - Several frontend API modules/pages still use stale DTOs, missing methods, or backend routes that do not exist.
 - The workspace appears to issue duplicate course, module, and activity GET requests during development. The cause is unconfirmed and investigation is deferred.
 - The backend test-project build reported vulnerability warnings for AutoMapper 16.1.1 (`NU1903`, `GHSA-6vhm-j9h7-f9gh` and `GHSA-gpwp-5797-mjff`). Dependency remediation is outstanding.
 - A process crash or ambiguous database commit may leave an orphaned physical assignment file. Unlinked assignment assets remain private.
-- The student sidebar lacks an Assignments link.
-- The assessment countdown sometimes has poor text and icon contrast in its yellow warning state in dark mode. Browser-extension interference, including Dark Reader, is possible. The cause is unconfirmed and visual cleanup is deferred.
 - Assessment expiry is request-driven. An abandoned attempt may remain unfinalized until an authorized attempt request processes it. Attempt deadlines and point weights are fixed, while prompts, options, and grading keys still reference the current assessment question.
 - Unsaved assessment drafts live in the open page. In-app links and browser unload can warn about unresolved edits. Same-document history navigation and abrupt termination can bypass those warnings.
 - Markdown fragment links such as `#overview` update the URL without scrolling to the heading. The cause is unconfirmed, and internal heading-anchor support is deferred.

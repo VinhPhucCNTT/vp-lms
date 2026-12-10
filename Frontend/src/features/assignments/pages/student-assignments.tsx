@@ -110,7 +110,6 @@ export function StudentAssignments() {
                             <Badge className={cn(statusColors[item.status as AssignmentStatus] ?? statusColors.pending)}>{item.status}</Badge>
                           </div>
                           <h3 className="font-semibold">{assignment.title}</h3>
-                          <p className="text-sm text-muted-foreground line-clamp-1">{assignment.description}</p>
                           <div className="flex items-center gap-4 text-sm text-muted-foreground">
                             <span className="flex items-center gap-1"><ClockIcon className="size-3" />Due: {dueDate}</span>
                             <span>{item.assignment.info.submissionType === 0 || item.assignment.info.submissionType === "File" ? "File submission" : "Text submission"}</span>

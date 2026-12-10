@@ -9,7 +9,7 @@ import { Separator } from "@/components/ui/separator";
 
 const navigation = [
   { title: "Dashboard", url: "/instructor", icon: LayoutDashboardIcon, exact: true },
-  { title: "My Courses", url: "/instructor/courses", icon: BookOpenIcon, exact: true },
+  { title: "My Courses", url: "/instructor/courses", icon: BookOpenIcon, exact: false },
   { title: "Submissions", url: "/instructor/submissions", icon: FileTextIcon, exact: false },
   { title: "Assessments", url: "/instructor/assessments", icon: ClipboardListIcon, exact: false },
   { title: "Question Banks", url: "/instructor/question-banks", icon: LibraryIcon, exact: false },
@@ -21,8 +21,7 @@ export function InstructorLayout() {
   const location = useLocation();
 
   function isActive(item: typeof navigation[number]) {
-    if (item.exact) return location.pathname === item.url;
-    return location.pathname.startsWith(item.url);
+    return location.pathname === item.url || (!item.exact && location.pathname.startsWith(`${item.url}/`));
   }
 
   return (
@@ -48,7 +47,8 @@ export function InstructorLayout() {
                 {navigation.map((item) => (
                   <SidebarMenuItem key={item.title}>
                     <SidebarMenuButton asChild isActive={isActive(item)} tooltip={item.title}>
-                      <Link to={item.url}>
+                      <Link to={item.url} aria-current={isActive(item) ? "location" : undefined}
+                        className="aria-[current=location]:bg-sidebar-accent aria-[current=location]:font-medium aria-[current=location]:text-sidebar-accent-foreground">
                         <item.icon className="size-4" />
                         <span>{item.title}</span>
                       </Link>

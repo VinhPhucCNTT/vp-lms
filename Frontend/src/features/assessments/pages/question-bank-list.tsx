@@ -1,7 +1,6 @@
 import * as React from "react";
 import { Link } from "react-router-dom";
 import {
-  PlusCircleIcon,
   SearchIcon,
   LibraryIcon,
   Share2Icon,
@@ -10,7 +9,6 @@ import {
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/shared/components/page-header";
 import { questionBanks, getQuestionsByBank, getBanksByOwner, getSharedBanks } from "@/shared/data/question-bank";
@@ -20,6 +18,7 @@ import { cn } from "@/lib/utils";
 
 export function QuestionBankList() {
   const { user } = useAuth();
+  // Ownership tabs represent the fixture instructor in this read-only preview.
   const currentInstructor = instructors.find((i) => i.id === user?.id) ?? instructors[0];
   const [search, setSearch] = React.useState("");
   const [tab, setTab] = React.useState<"my" | "shared" | "all">("my");
@@ -48,13 +47,9 @@ export function QuestionBankList() {
     <div className="space-y-6">
       <PageHeader
         title="Question Banks"
-        description="Reusable question collections you can share and use across assessments"
+        description="Browse owned and shared sample question collections."
         breadcrumbs={[{ label: "Dashboard", href: "/instructor" }, { label: "Question Banks" }]}
-        actions={
-          <Button>
-            <PlusCircleIcon className="size-4 mr-2" />New Bank
-          </Button>
-        }
+        actions={<Badge variant="outline">Interface prototype · Sample data</Badge>}
       />
 
       <div className="grid gap-4 md:grid-cols-3">

@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { z } from "zod";
+import { BookOpenIcon, ClipboardCheckIcon, CodeIcon, FileTextIcon, PlayCircleIcon, PlusIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,11 +17,11 @@ import {
 } from "../api/lesson-management-api";
 
 const pageSize = 10;
-const activityLabels = {
-  [ActivityType.Lesson]: "Lesson",
-  [ActivityType.Assignment]: "Assignment",
-  [ActivityType.Assessment]: "Assessment",
-  [ActivityType.Problem]: "Coding problem",
+const activityPresentation = {
+  [ActivityType.Lesson]: { label: "Lesson", Icon: PlayCircleIcon },
+  [ActivityType.Assignment]: { label: "Assignment", Icon: FileTextIcon },
+  [ActivityType.Assessment]: { label: "Assessment", Icon: ClipboardCheckIcon },
+  [ActivityType.Problem]: { label: "Coding Problem", Icon: CodeIcon },
 };
 const emptyDraft: LessonText = { title: "", contentMarkdown: "" };
 const pendingSchema = z.object({ request: lessonCreationSchema, conflict: z.boolean() });
@@ -54,7 +55,7 @@ function matchesDraft(first: LessonText, second: LessonText) {
 }
 
 export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accountId, token, parentBusy, parentsPublished,
-  onCreationConfirmed }: {
+  onCreationConfirmed, onRecoveryChange }: {
   courseId: string;
   moduleId: string;
   moduleTitle: string;
@@ -63,6 +64,7 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
   parentBusy: boolean;
   parentsPublished: boolean;
   onCreationConfirmed: () => void;
+  onRecoveryChange: (needsAttention: boolean) => void;
 }) {
   const storageKey = `vp-lms.lesson-creation:${JSON.stringify([getBaseUrl(), accountId, courseId, moduleId])}`;
   const [initial] = useState(() => readPending(storageKey));
@@ -86,6 +88,8 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [assignmentBusy, setAssignmentBusy] = useState(false);
+  const [assignmentNeedsAttention, setAssignmentNeedsAttention] = useState(false);
+  const [createForm, setCreateForm] = useState<"lesson" | "assignment" | null>(null);
   const [assignmentSelection, setAssignmentSelection] = useState<AssignmentSelection>(null);
   const mounted = useRef(false);
   const inFlight = useRef(false);
@@ -93,6 +97,14 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
   const active = useCallback(() => mounted.current && getToken() === token, [token]);
   const disabled = parentBusy || busy || assignmentBusy;
   const writesBlocked = disabled || unconfirmed;
+
+  useLayoutEffect(() => {
+    onRecoveryChange(!!pending || unconfirmed || assignmentNeedsAttention);
+  }, [pending, unconfirmed, assignmentNeedsAttention, onRecoveryChange]);
+
+  useLayoutEffect(() => {
+    if (createForm) document.getElementById(`new-${createForm}-title`)?.focus();
+  }, [createForm]);
 
   function selectAssignment(selection: AssignmentSelection) {
     setAssignmentSelection(selection);
@@ -321,15 +333,36 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
   const rows = result?.pageNumber === page ? result.data : [];
   const pages = Math.max(1, Math.ceil((result?.maxCount ?? 0) / pageSize));
 
-  return <section className="space-y-4 rounded-md border p-4" aria-label="Module activities">
-    <h4 className="font-semibold">Activities in {moduleTitle}</h4>
+  return <section className="space-y-4 border-s-2 border-primary/30 ps-3 sm:ps-4" aria-label="Module activities">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h4 className="break-words font-semibold">Activities in {moduleTitle}</h4>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" size="sm" variant="outline" disabled={disabled} aria-expanded={createForm === "lesson"} aria-controls="new-lesson-form"
+          onClick={() => setCreateForm(createForm === "lesson" ? null : "lesson")}>
+          {createForm === "lesson" ? "Hide lesson form" : <><PlusIcon aria-hidden="true" /> Add lesson</>}
+        </Button>
+        <Button type="button" size="sm" variant="outline" disabled={disabled} aria-expanded={createForm === "assignment"} aria-controls="new-assignment-form"
+          onClick={() => setCreateForm(createForm === "assignment" ? null : "assignment")}>
+          {createForm === "assignment" ? "Hide assignment form" : <><PlusIcon aria-hidden="true" /> Add assignment</>}
+        </Button>
+        <Button type="button" size="sm" variant="outline" disabled aria-describedby="activity-authoring-unavailable">
+          <PlusIcon aria-hidden="true" /> Add assessment
+        </Button>
+        <Button type="button" size="sm" variant="outline" disabled aria-describedby="activity-authoring-unavailable">
+          <PlusIcon aria-hidden="true" /> Add coding problem
+        </Button>
+      </div>
+    </div>
+    <p id="activity-authoring-unavailable" className="text-xs text-muted-foreground">
+      Assessment and coding problem authoring is unavailable in course content.
+    </p>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!stored && <p role="status" className="text-sm text-muted-foreground">
       Session storage is unavailable. Pending creation may be lost if you reload this page.
     </p>}
-    {pending && <div className="space-y-2 rounded-md border p-3 text-sm">
-      <p>{pending.conflict ? "Conflicting creation" : "Pending creation"} — {pending.request.title}</p>
+    {pending && <div className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+      <p className="font-medium">{pending.conflict ? "Conflicting lesson creation" : "Pending lesson creation"} — {pending.request.title}</p>
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" disabled={writesBlocked} onClick={() => checkCreation(pending)}>Check creation</Button>
         {canRetry && !pending.conflict && <Button type="button" disabled={writesBlocked}
@@ -346,26 +379,34 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
     {loading && <LoadingState label="Loading activities..." />}
     {listError && <ErrorState message={listError} onRetry={disabled ? undefined : refresh} />}
     {!loading && !listError && result?.maxCount === 0 && <p className="text-sm text-muted-foreground">This module has no activities.</p>}
-    {rows.length > 0 && <ul className="divide-y rounded-md border">
-      {rows.map((row) => <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
-        <div className="min-w-0 space-y-1">
-          <p className="break-words font-medium">{row.title}</p>
-          <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-            <span>{activityLabels[row.type]} · Order {row.orderIndex}</span>
-            <Badge variant="secondary">{row.isPublished ? "Published" : "Unpublished"}</Badge>
+    {rows.length > 0 && <ul className="divide-y">
+      {rows.map((row) => {
+        const { label, Icon } = activityPresentation[row.type] ?? { label: "Activity", Icon: BookOpenIcon };
+        return <li key={row.id} className="flex flex-wrap items-center gap-3 py-2">
+          <Icon aria-hidden="true" className="size-5 shrink-0 text-primary" />
+          <div className="min-w-0 flex-1 basis-44 space-y-1">
+            <p className="break-words font-medium">{row.title}</p>
+            <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+              <span>{label} · Order {row.orderIndex}</span>
+              <Badge variant={row.isPublished ? "success" : "outline"}>{row.isPublished ? "Published" : "Unpublished"}</Badge>
+            </div>
           </div>
-        </div>
-        {row.type === ActivityType.Lesson && <Button type="button" variant="outline" disabled={writesBlocked}
-          aria-pressed={row.id === selectedId} onClick={() => {
-            if (!inFlight.current) {
-              setAssignmentSelection(null);
-              setSelectedId(row.id);
-            }
-          }}>Open lesson</Button>}
-        {row.type === ActivityType.Assignment && <Button type="button" variant="outline" disabled={writesBlocked}
-          aria-pressed={typeof assignmentSelection === "object" && assignmentSelection?.id === row.id}
-          onClick={() => selectAssignment({ id: row.id })}>Open assignment</Button>}
-      </li>)}
+          {row.type === ActivityType.Lesson && <Button type="button" size="sm" variant="outline" disabled={writesBlocked}
+            aria-pressed={row.id === selectedId} onClick={() => {
+              if (!inFlight.current) {
+                setAssignmentSelection(null);
+                setSelectedId(row.id);
+              }
+            }}>Open lesson</Button>}
+          {row.type === ActivityType.Assignment && <Button type="button" size="sm" variant="outline" disabled={writesBlocked}
+            aria-pressed={assignmentSelection?.id === row.id}
+            onClick={() => selectAssignment({ id: row.id })}>Open assignment</Button>}
+          {row.type === ActivityType.Assessment && <Button type="button" size="sm" variant="outline" disabled
+            aria-describedby="activity-authoring-unavailable">Open assessment</Button>}
+          {row.type === ActivityType.Problem && <Button type="button" size="sm" variant="outline" disabled
+            aria-describedby="activity-authoring-unavailable">Open problem</Button>}
+        </li>;
+      })}
     </ul>}
     {pages > 1 && <nav className="flex flex-wrap items-center gap-3" aria-label="Activity pages">
       <Button type="button" variant="outline" disabled={disabled || loading || page <= 1} onClick={() => setPage(page - 1)}>Previous</Button>
@@ -374,7 +415,11 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
     </nav>}
     <ModuleAssignmentAuthoring courseId={courseId} moduleId={moduleId} accountId={accountId} token={token}
       disabled={parentBusy || busy || unconfirmed} parentsPublished={parentsPublished} selection={assignmentSelection}
-      onSelect={selectAssignment} onBusy={setAssignmentBusy} onSaved={(created) => {
+      createOpen={createForm === "assignment"} onCloseCreate={() => setCreateForm(null)}
+      onOpenCreated={(id) => {
+        if (!selectedId && !assignmentSelection) selectAssignment({ id });
+      }}
+      onSelect={selectAssignment} onBusy={setAssignmentBusy} onRecoveryChange={setAssignmentNeedsAttention} onSaved={(created) => {
         void refresh();
         if (created) onCreationConfirmed();
       }} />
@@ -383,10 +428,10 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
       if (unconfirmed) checkSaved(selectedId);
       else setDetailAttempt(detailAttempt + 1);
     }} />}
-    {lesson && <form onSubmit={(event) => save(event, lesson.id)} className="space-y-3 rounded-md border p-3" aria-label="Edit lesson">
+    {lesson && <form onSubmit={(event) => save(event, lesson.id)} className="max-w-3xl space-y-4 border-t pt-4" aria-label="Edit lesson">
       <div className="flex flex-wrap items-center gap-2">
         <h5 className="font-semibold">Edit {lesson.title}</h5>
-        <Badge variant="secondary">{lesson.isPublished ? "Published" : "Unpublished"}</Badge>
+        <Badge variant={lesson.isPublished ? "success" : "outline"}>{lesson.isPublished ? "Published" : "Unpublished"}</Badge>
       </div>
       {lesson.isPublished && !parentsPublished && <p className="text-sm text-muted-foreground">
         Students cannot access this lesson until its course and module are published.
@@ -414,10 +459,14 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
         }}>Close editor</Button>
       </div>
     </form>}
-    <form onSubmit={create} className="space-y-3 rounded-md border p-3" aria-label="Create lesson">
+    <form id="new-lesson-form" onSubmit={create} hidden={createForm !== "lesson"}
+      className="max-w-3xl space-y-4 border-t pt-4" aria-label="Create lesson">
       <h5 className="font-semibold">New lesson</h5>
       <LessonFields prefix="new-lesson" value={createDraft} onChange={setCreateDraft} />
-      <Button type="submit" disabled={writesBlocked || !!pending || loading || !!listError}>Create unpublished lesson</Button>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" disabled={writesBlocked || !!pending || loading || !!listError}>Create unpublished lesson</Button>
+        <Button type="button" variant="ghost" disabled={disabled} onClick={() => setCreateForm(null)}>Close lesson form</Button>
+      </div>
     </form>
   </section>;
 }

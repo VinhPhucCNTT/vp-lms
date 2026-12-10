@@ -1,4 +1,3 @@
-import * as React from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
 import { LayoutDashboardIcon, UsersIcon, BookOpenIcon, SettingsIcon, BarChart3Icon, ShieldCheckIcon, LogOutIcon, ChevronDownIcon } from "lucide-react";
 import { useAuth } from "@/features/auth/auth-context";
@@ -11,7 +10,7 @@ import { Separator } from "@/components/ui/separator";
 const navigation = [
   { title: "Dashboard", url: "/admin", icon: LayoutDashboardIcon },
   { title: "User Management", url: "/admin/users", icon: UsersIcon },
-  { title: "Course Oversight", url: "/admin/courses", icon: BookOpenIcon },
+  { title: "Course Catalog", url: "/admin/courses", icon: BookOpenIcon },
   { title: "Reports", url: "/admin/reports", icon: BarChart3Icon },
   { title: "Audit Log", url: "/admin/audit", icon: ShieldCheckIcon },
   { title: "Settings", url: "/admin/settings", icon: SettingsIcon },
@@ -43,8 +42,9 @@ export function AdminLayout() {
               <SidebarMenu>
                 {navigation.map((item) => (
                   <SidebarMenuItem key={item.title}>
-                    <SidebarMenuButton asChild isActive={location.pathname.startsWith(item.url)} tooltip={item.title}>
-                      <Link to={item.url}>
+                    <SidebarMenuButton asChild isActive={location.pathname === item.url} tooltip={item.title}>
+                      <Link to={item.url} aria-current={location.pathname === item.url ? "page" : undefined}
+                        className="aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-medium aria-[current=page]:text-sidebar-accent-foreground">
                         <item.icon className="size-4" />
                         <span>{item.title}</span>
                       </Link>

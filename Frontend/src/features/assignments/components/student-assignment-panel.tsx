@@ -2,7 +2,7 @@ import * as React from "react";
 import { CheckCircle2Icon, ClockIcon, FileTextIcon, PaperclipIcon, SendIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError } from "@/lib/api-client";
@@ -188,7 +188,7 @@ export function StudentAssignmentPanel({ activityId, inWorkspace = false }: {
 
       <Card>
         <CardHeader>
-          {!inWorkspace && <CardTitle className="text-2xl">{assignment.activityInfo.title}</CardTitle>}
+          {!inWorkspace && <h1 className="text-2xl font-semibold tracking-tight">{assignment.activityInfo.title}</h1>}
           <CardDescription className="flex flex-wrap gap-4">
             <span className="flex items-center gap-1.5"><ClockIcon className="size-4" />{closed ? "Closed" : `Due ${formatDate(info.closeDate)}`}</span>
             <span>{submissionTypeLabel(info)}</span>
@@ -202,7 +202,7 @@ export function StudentAssignmentPanel({ activityId, inWorkspace = false }: {
 
           <div className="rounded-lg border bg-muted/30 p-4">
             {info.instructionsMD.trim()
-              ? <MarkdownContent markdown={info.instructionsMD} />
+              ? <MarkdownContent markdown={info.instructionsMD} omitLeadingHeading={assignment.activityInfo.title} />
               : <p className="text-sm text-muted-foreground">No written instructions.</p>}
           </div>
 

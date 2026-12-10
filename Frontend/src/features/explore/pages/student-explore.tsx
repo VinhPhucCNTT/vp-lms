@@ -153,16 +153,20 @@ export function StudentExplore() {
     ));
   }
 
-  if (loading) return <LoadingState label="Loading courses..." />;
-  if (error) return <ErrorState message={error} onRetry={reload} />;
+  const heading = <PageHeader
+    title="Explore Courses"
+    description="Discover new courses to enhance your learning journey"
+    breadcrumbs={[{ label: "Dashboard", href: "/student" }, { label: "Explore" }]}
+  />;
+
+  if (loading || error) return <div className="space-y-8">
+    {heading}
+    {loading ? <LoadingState label="Loading courses..." /> : <ErrorState message={error ?? ""} onRetry={reload} />}
+  </div>;
 
   return (
     <div className="space-y-8">
-      <PageHeader
-        title="Explore Courses"
-        description="Discover new courses to enhance your learning journey"
-        breadcrumbs={[{ label: "Dashboard", href: "/student" }, { label: "Explore" }]}
-      />
+      {heading}
 
       <div className="relative max-w-xl">
         <SearchIcon className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />

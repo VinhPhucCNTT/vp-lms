@@ -5,7 +5,6 @@ import {
   ClockIcon,
   CheckCircleIcon,
   XCircleIcon,
-  SaveIcon,
   AlertCircleIcon,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -26,17 +25,15 @@ import {
 import { students } from "@/shared/data/users";
 import { QuestionAnswerRenderer } from "../components/question-answer-renderer";
 import { cn } from "@/lib/utils";
-import type { AttemptAnswer } from "@/types";
 
 export function InstructorAttemptReview() {
   const { assessmentId, attemptId } = useParams<{ assessmentId: string; attemptId: string }>();
   const assessment = assessments.find((a) => a.id === assessmentId);
-  const attempt = assessmentAttempts.find((a) => a.id === attemptId);
+  const attempt = assessmentAttempts.find((a) => a.id === attemptId && a.assessmentId === assessmentId);
   const student = attempt ? students.find((s) => s.id === attempt.studentId) : null;
   const questions = assessment ? getQuestionsByAssessment(assessment.id) : [];
 
   const [gradedAnswers, setGradedAnswers] = React.useState<Record<string, { score: string; feedback: string }>>({});
-  const [saved, setSaved] = React.useState(false);
 
   React.useEffect(() => {
     if (attempt) {
@@ -84,11 +81,6 @@ export function InstructorAttemptReview() {
     }));
   };
 
-  const handleSaveGrades = () => {
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
-  };
-
   const needsManualGrading = questions.filter((q) => q.type === "essay" || q.type === "short-answer");
   const autoGraded = questions.filter((q) => q.type !== "essay" && q.type !== "short-answer");
 
@@ -103,13 +95,14 @@ export function InstructorAttemptReview() {
           { label: assessment.title, href: `/instructor/assessments/${assessment.id}` },
           { label: "Review" },
         ]}
-        actions={
+        actions={<>
+          <Badge variant="outline">Interface prototype · Sample data</Badge>
           <Button variant="outline" asChild>
             <Link to={`/instructor/assessments/${assessment.id}`}>
               <ArrowLeftIcon className="size-4 mr-2" />Back
             </Link>
           </Button>
-        }
+        </>}
       />
 
       <div className="grid gap-4 md:grid-cols-4">
@@ -156,9 +149,12 @@ export function InstructorAttemptReview() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <AlertCircleIcon className="size-5 text-warning" />
-              Manual Grading Required ({needsManualGrading.length})
+              Manual scoring preview ({needsManualGrading.length})
             </CardTitle>
-            <CardDescription>These questions need your review before the attempt can be finalized.</CardDescription>
+            <CardDescription>
+              {attempt.status === "graded" ? "The sample attempt is already graded. You can preview manual scoring below." :
+                "These sample questions illustrate where manual scoring would take place."}
+            </CardDescription>
           </CardHeader>
         </Card>
       )}
@@ -193,7 +189,7 @@ export function InstructorAttemptReview() {
                   <Separator />
                   <div className="space-y-1">
                     <Label className="text-xs text-muted-foreground">Student Answer:</Label>
-                    <QuestionAnswerRenderer question={question} value={answer.value} onChange={() => {}} readOnly />
+                    <QuestionAnswerRenderer question={question} value={answer.value} onChange={() => {}} disabled />
                   </div>
                   {question.explanation && (
                     <div className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground">
@@ -212,7 +208,7 @@ export function InstructorAttemptReview() {
         <Card>
           <CardHeader>
             <CardTitle>Manual Grading</CardTitle>
-            <CardDescription>Review and assign scores for subjective questions</CardDescription>
+            <CardDescription>Try sample scores and feedback locally. Changes reset when you leave this page.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-6">
             {needsManualGrading.map((q) => {
@@ -236,7 +232,7 @@ export function InstructorAttemptReview() {
                   <Separator />
                   <div className="space-y-1">
                     <Label className="text-xs text-muted-foreground">Student Answer:</Label>
-                    <QuestionAnswerRenderer question={question} value={answer.value} onChange={() => {}} readOnly />
+                    <QuestionAnswerRenderer question={question} value={answer.value} onChange={() => {}} disabled />
                   </div>
                   {question.explanation && (
                     <div className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground">
@@ -263,7 +259,7 @@ export function InstructorAttemptReview() {
                         id={`feedback-${q.id}`}
                         value={graded?.feedback ?? ""}
                         onChange={(e) => updateFeedback(q.id, e.target.value)}
-                        placeholder="Provide feedback to the student..."
+                        placeholder="Enter sample feedback..."
                         className="min-h-[80px]"
                       />
                     </div>
@@ -271,12 +267,6 @@ export function InstructorAttemptReview() {
                 </div>
               );
             })}
-            <div className="flex justify-end">
-              <Button onClick={handleSaveGrades}>
-                <SaveIcon className="size-4 mr-1" />
-                {saved ? "Grades Saved!" : "Save Grades"}
-              </Button>
-            </div>
           </CardContent>
         </Card>
       )}

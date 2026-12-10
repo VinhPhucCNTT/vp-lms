@@ -18,7 +18,7 @@ import {
   emptyAssignmentDraft, type AssignmentDraft,
 } from "./assignment-authoring-fields";
 
-export type AssignmentSelection = { id: string } | "create" | null;
+export type AssignmentSelection = { id: string } | null;
 const pendingSchema = z.object({ request: assignmentCreationSchema, conflict: z.boolean() });
 const draftSchema = z.object({
   title: z.string(), contentMarkdown: z.string(), submissionType: assignmentCreationSchema.shape.submissionType,
@@ -95,11 +95,14 @@ function toRequest(draft: AssignmentDraft, text: LessonText): AssignmentCreation
 }
 
 export function ModuleAssignmentAuthoring({
-  moduleId, courseId, accountId, token, disabled, parentsPublished, selection, onSelect, onBusy, onSaved,
+  moduleId, courseId, accountId, token, disabled, parentsPublished, selection, createOpen, onCloseCreate, onOpenCreated,
+  onSelect, onBusy, onSaved, onRecoveryChange,
 }: {
   moduleId: string; courseId: string; accountId: string; token: string; disabled: boolean; parentsPublished: boolean;
   selection: AssignmentSelection; onSelect: (selection: AssignmentSelection) => void;
+  createOpen: boolean; onCloseCreate: () => void; onOpenCreated: (id: string) => void;
   onBusy: (busy: boolean) => void; onSaved: (created: boolean) => void;
+  onRecoveryChange: (needsAttention: boolean) => void;
 }) {
   const key = `vp-lms.assignment-creation:${JSON.stringify([getBaseUrl(), accountId, courseId, moduleId])}`;
   const [initial] = useState(() => loadPending(key));
@@ -123,10 +126,14 @@ export function ModuleAssignmentAuthoring({
   const inFlight = useRef(false);
   const hasNewerDraft = useRef(initialNewerDraft !== null);
   const active = useCallback(() => activeRef.current && getToken() === token, [token]);
-  const selectedId = selection === "create" ? null : selection?.id ?? null;
+  const selectedId = selection?.id ?? null;
   const assignment = saved?.id === selectedId ? saved : null;
   const unavailable = disabled || busy;
   const writesBlocked = unavailable || unconfirmedId !== null;
+
+  useLayoutEffect(() => {
+    onRecoveryChange(!!pending || unconfirmedId !== null);
+  }, [pending, unconfirmedId, onRecoveryChange]);
 
   useLayoutEffect(() => {
     activeRef.current = true;
@@ -205,7 +212,10 @@ export function ModuleAssignmentAuthoring({
     setRetryAllowed(false);
     if (!hasNewerDraft.current) {
       setDraft(emptyAssignmentDraft);
-      if (selection === "create") onSelect({ id: result.id });
+      if (createOpen) {
+        onCloseCreate();
+        onOpenCreated(result.id);
+      }
     }
     setNotice(`Saved assignment: ${result.title}.`);
     onSaved(true);
@@ -351,8 +361,8 @@ export function ModuleAssignmentAuthoring({
     {!draftStored && <p role="status" className="text-sm text-muted-foreground">
       The newer assignment draft may be lost if you reload this page.
     </p>}
-    {pending && <div className="space-y-2 rounded-md border p-3 text-sm">
-      <p>{pending.conflict ? "Conflicting assignment creation" : "Pending assignment creation"} — {pending.request.title}</p>
+    {pending && <div className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+      <p className="font-medium">{pending.conflict ? "Conflicting assignment creation" : "Pending assignment creation"} — {pending.request.title}</p>
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" disabled={unavailable} onClick={() => checkCreation(pending)}>Check creation</Button>
         {retryAllowed && !pending.conflict && <Button type="button" disabled={writesBlocked}
@@ -372,11 +382,11 @@ export function ModuleAssignmentAuthoring({
     {detailError && <ErrorState message={detailError} onRetry={unavailable ? undefined : () => setLoadAttempt(loadAttempt + 1)} />}
     {unconfirmedId && selectedId === unconfirmedId && <Button type="button" variant="outline" disabled={unavailable}
       onClick={() => checkSaved(unconfirmedId)}>Check saved assignment</Button>}
-    {assignment && <form aria-label="Edit assignment" className="space-y-3 rounded-md border p-3"
+    {assignment && <form aria-label="Edit assignment" className="max-w-3xl space-y-4 border-t pt-4"
       onSubmit={(event) => save(event, assignment.id)}>
       <div className="flex flex-wrap items-center gap-2">
         <h5 className="font-semibold">Edit {assignment.title}</h5>
-        <Badge variant="secondary">{assignment.isPublished ? "Published" : "Unpublished"}</Badge>
+        <Badge variant={assignment.isPublished ? "success" : "outline"}>{assignment.isPublished ? "Published" : "Unpublished"}</Badge>
       </div>
       {!parentsPublished && <p className="text-sm text-muted-foreground">
         Students cannot access this assignment until its course and module are published.
@@ -417,16 +427,15 @@ export function ModuleAssignmentAuthoring({
         <Button type="button" variant="ghost" disabled={unavailable} onClick={() => onSelect(null)}>Close assignment editor</Button>
       </div>
     </form>}
-    {selection === "create" ? <form aria-label="Create assignment" className="space-y-3 rounded-md border p-3" onSubmit={create}>
+    <form id="new-assignment-form" aria-label="Create assignment" hidden={!createOpen}
+      className="max-w-3xl space-y-4 border-t pt-4" onSubmit={create}>
       <h5 className="font-semibold">New assignment</h5>
       <AssignmentTextFields prefix="new-assignment" value={draft} onChange={changeDraft} />
       <AssignmentSettingsFields value={draft} onChange={changeDraft} />
       <div className="flex flex-wrap gap-2">
         <Button type="submit" disabled={writesBlocked || pending !== null}>Create unpublished assignment</Button>
-        <Button type="button" variant="ghost" disabled={unavailable} onClick={() => onSelect(null)}>Close assignment form</Button>
+        <Button type="button" variant="ghost" disabled={unavailable} onClick={onCloseCreate}>Close assignment form</Button>
       </div>
-    </form> : <Button type="button" variant="outline" disabled={unavailable} onClick={() => onSelect("create")}>
-      Create assignment
-    </Button>}
+    </form>
   </div>;
 }

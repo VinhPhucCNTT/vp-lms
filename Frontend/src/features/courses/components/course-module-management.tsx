@@ -1,9 +1,9 @@
 import { useCallback, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { z } from "zod";
+import { PlusIcon } from "lucide-react";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -38,17 +38,21 @@ function errorCode(error: ApiError) {
   return (error.body as { code?: string } | null)?.code;
 }
 
-export function CourseModuleManagement({ courseId, accountId, token, courseBusy, coursePublished }: {
+export function CourseModuleManagement({ courseId, accountId, token, courseBusy, coursePublished, onRecoveryChange }: {
   courseId: string; accountId: string; token: string; courseBusy: boolean; coursePublished: boolean;
+  onRecoveryChange: (needsAttention: boolean) => void;
 }) {
   const storageKey = `vp-lms.module-creation:${JSON.stringify([getBaseUrl(), accountId, courseId])}`;
   const [initial] = useState(() => readPending(storageKey));
   const [pending, setPending] = useState(initial.operation);
   const [stored, setStored] = useState(initial.stored);
   const [draft, setDraft] = useState<ModuleMetadata>(initial.operation?.request ?? emptyDraft);
+  const [createOpen, setCreateOpen] = useState(false);
   const [canRetry, setCanRetry] = useState(false);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [activitiesModuleId, setActivitiesModuleId] = useState<string | null>(null);
+  const [activitiesOpen, setActivitiesOpen] = useState(false);
+  const [activityNeedsAttention, setActivityNeedsAttention] = useState(false);
   const [unconfirmedId, setUnconfirmedId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [result, setResult] = useState<ManagedModulePage | null>(null);
@@ -61,6 +65,10 @@ export function CourseModuleManagement({ courseId, accountId, token, courseBusy,
   const mounted = useRef(false);
   const listRead = useRef<AbortController | null>(null);
   const active = useCallback(() => mounted.current && getToken() === token, [token]);
+
+  useLayoutEffect(() => {
+    onRecoveryChange(!!pending || !!unconfirmedId || activityNeedsAttention);
+  }, [pending, unconfirmedId, activityNeedsAttention, onRecoveryChange]);
 
   const refresh = useCallback(async () => {
     if (!active()) return null;
@@ -226,99 +234,118 @@ export function CourseModuleManagement({ courseId, accountId, token, courseBusy,
   const rows = result?.pageNumber === page ? result.data : [];
   const pages = Math.max(1, Math.ceil((result?.maxCount ?? 0) / pageSize));
 
-  return <Card>
-    <CardHeader><CardTitle>Modules</CardTitle></CardHeader>
-    <CardContent className="space-y-5">
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      {notice && <p role="status" className="text-sm">{notice}</p>}
-      {!stored && <p role="status" className="text-sm text-muted-foreground">
-        Session storage is unavailable. A pending request in this page may be lost on reload.
-      </p>}
-      {pending && <div className="space-y-2 rounded-md border p-3 text-sm">
-        <p>{pending.conflict ? "Conflicting creation" : "Pending creation"} — {pending.request.title}</p>
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" disabled={busy || courseBusy} onClick={() => checkCreation(pending)}>Check creation</Button>
-          {canRetry && !pending.conflict && <Button type="button" disabled={writeDisabled}
-            onClick={() => void run(() => sendCreation(pending, true))}>Retry original creation</Button>}
-          {pending.conflict && <Button type="button" variant="outline" disabled={busy} onClick={() => {
-            if (!active() || inFlight.current) return;
-            remember(null);
-            setError("");
-            setNotice("Conflicting request cleared. Review the module list before creating another module.");
-          }}>Clear conflicting request</Button>}
-        </div>
-      </div>}
-      <form onSubmit={create} className="space-y-3 rounded-md border p-3" aria-label="Create module">
-        <ModuleFields prefix="new-module" value={draft} onChange={setDraft} disabled={busy} />
-        <Button type="submit" disabled={writeDisabled || pending !== null}>Create module</Button>
-      </form>
-      {unconfirmedId && <Button variant="outline" disabled={busy || courseBusy} onClick={() => void run(async () => {
-        const saved = await refresh();
-        if (!active()) return;
-        if (saved?.data.some((row) => row.id === unconfirmedId)) {
-          setUnconfirmedId(null);
-          setNotice("Stored module checked. Review its saved values before trying again.");
-        } else {
-          setError("Could not confirm the stored module. Your changes are still in the form.");
-        }
-      })}>Check saved module</Button>}
-      {loading && <LoadingState label="Loading modules..." />}
-      {readError && <ErrorState message={readError} onRetry={busy ? undefined : refresh} />}
-      {!loading && !readError && result?.maxCount === 0 && <p className="text-sm text-muted-foreground">No modules have been added yet.</p>}
-      {rows.length > 0 && <ul className="space-y-3">
-        {rows.map((module) => <li key={module.id} className="space-y-3 rounded-md border p-3">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="break-words font-medium">{module.title}</h3>
-                <Badge variant="secondary">{module.isPublished ? "Published" : "Unpublished"}</Badge>
-              </div>
-              <p className="text-sm text-muted-foreground">
-                Order {module.orderIndex} · {module.activityCount === 0 ? "No activities" :
-                  `${module.activityCount} ${module.activityCount === 1 ? "activity" : "activities"}`}
-              </p>
-              {module.description && <p className="whitespace-pre-wrap break-words text-sm">{module.description}</p>}
+  return <section className="space-y-4" aria-labelledby="course-modules-heading">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 id="course-modules-heading" className="text-lg font-semibold">Modules</h2>
+      <Button type="button" variant="outline" aria-expanded={createOpen} aria-controls="new-module-form"
+        onClick={() => setCreateOpen(!createOpen)}>
+        {createOpen ? "Hide module form" : <><PlusIcon aria-hidden="true" /> Add module</>}
+      </Button>
+    </div>
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {notice && <p role="status" className="text-sm">{notice}</p>}
+    {!stored && <p role="status" className="text-sm text-muted-foreground">
+      Session storage is unavailable. A pending request in this page may be lost on reload.
+    </p>}
+    {pending && <div className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+      <p className="font-medium">{pending.conflict ? "Conflicting module creation" : "Pending module creation"} — {pending.request.title}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" disabled={busy || courseBusy} onClick={() => checkCreation(pending)}>Check creation</Button>
+        {canRetry && !pending.conflict && <Button type="button" disabled={writeDisabled}
+          onClick={() => void run(() => sendCreation(pending, true))}>Retry original creation</Button>}
+        {pending.conflict && <Button type="button" variant="outline" disabled={busy} onClick={() => {
+          if (!active() || inFlight.current) return;
+          remember(null);
+          setError("");
+          setNotice("Conflicting request cleared. Review the module list before creating another module.");
+        }}>Clear conflicting request</Button>}
+      </div>
+    </div>}
+    <form id="new-module-form" onSubmit={create} hidden={!createOpen}
+      className="max-w-3xl space-y-3 border-t pt-4" aria-label="Create module">
+      <h3 className="font-semibold">New module</h3>
+      <ModuleFields prefix="new-module" value={draft} onChange={setDraft} disabled={busy} />
+      <Button type="submit" disabled={writeDisabled || pending !== null}>Create module</Button>
+    </form>
+    {unconfirmedId && <Button variant="outline" disabled={busy || courseBusy} onClick={() => void run(async () => {
+      const saved = await refresh();
+      if (!active()) return;
+      if (saved?.data.some((row) => row.id === unconfirmedId)) {
+        setUnconfirmedId(null);
+        setNotice("Stored module checked. Review its saved values before trying again.");
+      } else {
+        setError("Could not confirm the stored module. Your changes are still in the form.");
+      }
+    })}>Check saved module</Button>}
+    {loading && <LoadingState label="Loading modules..." />}
+    {readError && <ErrorState message={readError} onRetry={busy ? undefined : refresh} />}
+    {!loading && !readError && result?.maxCount === 0 && <p className="text-sm text-muted-foreground">No modules have been added yet.</p>}
+    {rows.length > 0 && <ul className="divide-y border-y">
+      {rows.map((module) => <li key={module.id} className="space-y-3 py-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="break-words text-base font-semibold">{module.title}</h3>
+              <Badge variant={module.isPublished ? "success" : "outline"}>{module.isPublished ? "Published" : "Unpublished"}</Badge>
             </div>
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" variant="outline" aria-expanded={activitiesModuleId === module.id}
-                onClick={() => setActivitiesModuleId(activitiesModuleId === module.id ? null : module.id)}>
-                {activitiesModuleId === module.id ? "Close activities" : "Activities"}
-              </Button>
-              <Button type="button" variant="outline" disabled={writeDisabled || edit !== null}
-                onClick={() => setEdit({ id: module.id, draft: { title: module.title, description: module.description ?? "" } })}>Edit</Button>
-              {module.isPublished ? <UnpublishModule disabled={writeDisabled} onConfirm={() =>
-                mutate(module.id, () => moduleManagementApi.setPublication(module.id, false), "Module unpublished.")} /> :
-                <Button type="button" variant="outline" disabled={writeDisabled} onClick={() =>
-                  mutate(module.id, () => moduleManagementApi.setPublication(module.id, true), "Module published.")}>Publish</Button>}
-            </div>
+            <p className="text-sm text-muted-foreground">
+              <span className="font-medium text-foreground">{module.activityCount === 0 ? "No activities" :
+                `${module.activityCount} ${module.activityCount === 1 ? "activity" : "activities"}`}</span> · Order {module.orderIndex}
+            </p>
+            {module.description && <p className="line-clamp-2 whitespace-pre-wrap break-words text-sm">{module.description}</p>}
           </div>
-          {edit?.id === module.id && <form className="space-y-3" onSubmit={(event) => saveEdit(event, edit)} aria-label="Edit module">
-            <ModuleFields prefix="edit-module" value={edit.draft} disabled={busy}
-              onChange={(next) => setEdit({ id: module.id, draft: next })} />
-            <div className="flex gap-2">
-              <Button type="submit" disabled={writeDisabled}>Save module details</Button>
-              <Button type="button" variant="outline" disabled={busy || !!unconfirmedId} onClick={() => setEdit(null)}>Cancel</Button>
-            </div>
-          </form>}
-          {activitiesModuleId === module.id && <ModuleLessonManagement key={module.id}
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" aria-expanded={activitiesModuleId === module.id && activitiesOpen}
+              onClick={() => {
+                if (activitiesModuleId === module.id) {
+                  setActivitiesOpen(!activitiesOpen);
+                } else {
+                  setActivityNeedsAttention(false);
+                  setActivitiesModuleId(module.id);
+                  setActivitiesOpen(true);
+                }
+              }}>
+              {activitiesModuleId === module.id && activitiesOpen ? "Close activities" :
+                activitiesModuleId === module.id && activityNeedsAttention ? "Review activity changes" : "Activities"}
+            </Button>
+            <Button type="button" variant="outline" disabled={writeDisabled || edit !== null}
+              onClick={() => setEdit({ id: module.id, draft: { title: module.title, description: module.description ?? "" } })}>Edit</Button>
+            {module.isPublished ? <UnpublishModule disabled={writeDisabled} onConfirm={() =>
+              mutate(module.id, () => moduleManagementApi.setPublication(module.id, false), "Module unpublished.")} /> :
+              <Button type="button" variant="outline" disabled={writeDisabled} onClick={() =>
+                mutate(module.id, () => moduleManagementApi.setPublication(module.id, true), "Module published.")}>Publish</Button>}
+          </div>
+        </div>
+        {edit?.id === module.id && <form className="space-y-3 border-t pt-4" onSubmit={(event) => saveEdit(event, edit)} aria-label="Edit module">
+          <ModuleFields prefix="edit-module" value={edit.draft} disabled={busy}
+            onChange={(next) => setEdit({ id: module.id, draft: next })} />
+          <div className="flex gap-2">
+            <Button type="submit" disabled={writeDisabled}>Save module details</Button>
+            <Button type="button" variant="outline" disabled={busy || !!unconfirmedId} onClick={() => setEdit(null)}>Cancel</Button>
+          </div>
+        </form>}
+        {activitiesModuleId === module.id && <div hidden={!activitiesOpen}>
+          <ModuleLessonManagement key={module.id}
             courseId={courseId} moduleId={module.id} moduleTitle={module.title} accountId={accountId} token={token}
             parentBusy={writeDisabled} parentsPublished={coursePublished && module.isPublished}
-            onCreationConfirmed={refresh} />}
-        </li>)}
-      </ul>}
-      {pages > 1 && <nav className="flex flex-wrap items-center gap-3" aria-label="Module pages">
-        <Button variant="outline" disabled={pageDisabled || page === 1} onClick={() => {
-          setActivitiesModuleId(null);
-          setPage(page - 1);
-        }}>Previous</Button>
-        <span className="text-sm">Page {page} of {pages}</span>
-        <Button variant="outline" disabled={pageDisabled || page >= pages} onClick={() => {
-          setActivitiesModuleId(null);
-          setPage(page + 1);
-        }}>Next</Button>
-      </nav>}
-    </CardContent>
-  </Card>;
+            onCreationConfirmed={refresh} onRecoveryChange={setActivityNeedsAttention} />
+        </div>}
+      </li>)}
+    </ul>}
+    {pages > 1 && <nav className="flex flex-wrap items-center gap-3" aria-label="Module pages">
+      <Button variant="outline" disabled={pageDisabled || page === 1} onClick={() => {
+        setActivitiesModuleId(null);
+        setActivityNeedsAttention(false);
+        setPage(page - 1);
+      }}>Previous</Button>
+      <span className="text-sm">Page {page} of {pages}</span>
+      <Button variant="outline" disabled={pageDisabled || page >= pages} onClick={() => {
+        setActivitiesModuleId(null);
+        setActivityNeedsAttention(false);
+        setPage(page + 1);
+      }}>Next</Button>
+    </nav>}
+  </section>;
 }
 
 function ModuleFields({ prefix, value, onChange, disabled }: {

@@ -83,7 +83,7 @@ function CourseResults({ token, search, filter, page, onPageChange }: {
               <CardHeader className="pb-2">
                 <h3 className="font-semibold">{info.title}</h3>
                 <div className="flex flex-wrap gap-2">
-                  <Badge variant="secondary">{isPublished ? "Published" : "Unpublished"}</Badge>
+                  <Badge variant={isPublished ? "success" : "outline"}>{isPublished ? "Published" : "Unpublished"}</Badge>
                   <Badge variant="outline">Enrollment {info.enrollmentOpen ? "open" : "closed"}</Badge>
                 </div>
                 <p className="text-sm text-muted-foreground line-clamp-2">{info.description}</p>

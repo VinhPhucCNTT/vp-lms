@@ -12,7 +12,7 @@ import { useAuth } from "@/features/auth/auth-context";
 import { instructorApi, subscribeToAssignmentGrades, type InstructorStatsResponse } from "@/features/courses/api/instructor-api";
 import { useInstructorReviewSession } from "@/features/courses/hooks/use-instructor-review-session";
 import { getToken } from "@/lib/api-client";
-import type { Course } from "@/types";
+import { courseApi } from "@/features/courses/api/course-api";
 
 export function InstructorDashboard() {
   const token = useInstructorReviewSession();
@@ -23,7 +23,7 @@ function Dashboard({ token }: { token: string }) {
   const { user } = useAuth();
   const { data: stats, loading, error, reload } = useApi<InstructorStatsResponse>(() => instructorApi.getStats());
   const pending = useApi(() => instructorApi.getPendingSubmissions());
-  const { data: recentCourses } = useApi<Course[]>(() => instructorApi.getRecentCourses());
+  const courses = useApi((signal) => courseApi.getInstructorCourses(1, 3, "", undefined, signal));
 
   const reloadPending = pending.reload;
   useEffect(() => subscribeToAssignmentGrades(() => {
@@ -41,7 +41,7 @@ function Dashboard({ token }: { token: string }) {
       <PageHeader
         title={`Welcome back, ${user?.firstName ?? "Instructor"}!`}
         description="Here's an overview of your courses and student submissions"
-        actions={<Link to="/instructor/courses?action=create"><Button>New Course</Button></Link>}
+        actions={<Button asChild><Link to="/instructor/courses?action=create">New Course</Link></Button>}
       />
 
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
@@ -66,93 +66,67 @@ function Dashboard({ token }: { token: string }) {
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
-        <div className="lg:col-span-2 space-y-6">
-          <Card>
-            <CardHeader>
-              <div className="flex items-center justify-between">
-                <div>
-                  <CardTitle>Pending Submissions</CardTitle>
-                  <CardDescription>Assignments waiting to be graded</CardDescription>
-                </div>
-                <Link to="/instructor/submissions"><Button variant="outline" size="sm">View All</Button></Link>
+        <Card className="lg:col-span-2">
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle>Pending Submissions</CardTitle>
+                <CardDescription>Assignments waiting to be graded</CardDescription>
               </div>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {pending.loading && <LoadingState label="Loading pending submissions…" />}
-              {pending.error && <ErrorState message={pending.error} onRetry={pending.reload} />}
-              {!pending.loading && !pending.error && pending.data?.length === 0 && (
-                <p className="text-sm text-muted-foreground text-center py-4">No pending submissions.</p>
-              )}
-              {!pending.loading && !pending.error && pending.data?.map((item) => (
-                <div key={item.submissionId} className="flex items-center justify-between gap-3 p-3 rounded-lg border bg-card">
-                  <div className="space-y-1">
-                    <p className="font-medium text-sm">{item.studentName}</p>
-                    <p className="text-sm text-muted-foreground">{item.assignmentTitle}</p>
-                    <div className="flex items-center gap-2">
-                      <Badge variant="outline" className="text-xs">{item.courseTitle}</Badge>
-                      <time className="text-xs text-muted-foreground" dateTime={item.submittedOn}>
-                        {new Date(item.submittedOn).toLocaleString()}
-                      </time>
-                    </div>
+              <Button asChild variant="outline" size="sm"><Link to="/instructor/submissions" aria-label="View all submissions">View all</Link></Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {pending.loading && <LoadingState label="Loading pending submissions…" />}
+            {pending.error && <ErrorState message={pending.error} onRetry={pending.reload} />}
+            {!pending.loading && !pending.error && pending.data?.length === 0 && (
+              <p className="text-sm text-muted-foreground text-center py-4">No pending submissions.</p>
+            )}
+            {!pending.loading && !pending.error && pending.data?.map((item) => (
+              <div key={item.submissionId} className="flex items-center justify-between gap-3 p-3 rounded-lg border bg-card">
+                <div className="space-y-1">
+                  <p className="font-medium text-sm">{item.studentName}</p>
+                  <p className="text-sm text-muted-foreground">{item.assignmentTitle}</p>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="outline" className="text-xs">{item.courseTitle}</Badge>
+                    <time className="text-xs text-muted-foreground" dateTime={item.submittedOn}>
+                      {new Date(item.submittedOn).toLocaleString()}
+                    </time>
                   </div>
-                  <Button asChild size="sm" variant="outline">
-                    <Link to={{ pathname: "/instructor/submissions", search: new URLSearchParams({ submission: item.submissionId }).toString() }}>
-                      Review
+                </div>
+                <Button asChild size="sm" variant="outline">
+                  <Link to={{ pathname: "/instructor/submissions", search: new URLSearchParams({ submission: item.submissionId }).toString() }}>
+                    Review
+                  </Link>
+                </Button>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+
+        <Card className="self-start">
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardTitle>My Courses</CardTitle>
+              <Button asChild variant="outline" size="sm"><Link to="/instructor/courses" aria-label="View all courses">View all</Link></Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {courses.loading ? <LoadingState label="Loading your courses…" /> :
+              courses.error ? <ErrorState message={courses.error} onRetry={courses.reload} /> :
+              courses.data?.data.length === 0 ? <p className="text-sm text-muted-foreground">No courses yet.</p> :
+              courses.data && <ul className="divide-y">
+                {courses.data.data.map(({ info, isPublished }) => (
+                  <li key={info.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <Link className="break-words font-medium hover:underline" to={`/instructor/courses/${encodeURIComponent(info.id)}`}>
+                      {info.title}
                     </Link>
-                  </Button>
-                </div>
-              ))}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <div className="flex items-center justify-between">
-                <div>
-                  <CardTitle>Recent Courses</CardTitle>
-                  <CardDescription>Your most recently active courses</CardDescription>
-                </div>
-                <Link to="/instructor/courses"><Button variant="outline" size="sm">All Courses</Button></Link>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="space-y-3">
-                {(!recentCourses || recentCourses.length === 0) && (
-                  <p className="text-sm text-muted-foreground text-center py-4">No courses yet.</p>
-                )}
-                {recentCourses?.slice(0, 3).map((course) => (
-                  <div key={course.id} className="flex items-center justify-between p-3 rounded-lg border bg-card">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <Badge variant="outline">{course.code}</Badge>
-                        <span className="font-medium">{course.title}</span>
-                      </div>
-                      <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                        <span>{course.enrolledCount} students</span>
-                        <span className="text-border">·</span>
-                        <span>{course.status}</span>
-                      </div>
-                    </div>
-                    <Badge variant={course.status === "published" ? "success" : "secondary"} className="shrink-0">{course.status}</Badge>
-                  </div>
+                    <Badge variant={isPublished ? "success" : "outline"}>{isPublished ? "Published" : "Unpublished"}</Badge>
+                  </li>
                 ))}
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-
-        <div>
-          <Card>
-            <CardHeader>
-              <CardTitle>Recent Announcements</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="space-y-3">
-                <Link to="/instructor/announcements"><Button variant="outline" size="sm" className="w-full">Manage Announcements</Button></Link>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+              </ul>}
+          </CardContent>
+        </Card>
       </div>
     </div>
   );

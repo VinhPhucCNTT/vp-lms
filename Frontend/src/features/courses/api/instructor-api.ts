@@ -132,12 +132,6 @@ export const instructorApi = {
         return api.get<InstructorSubmissionSummary[]>("/api/assignment-submission/pending/instructor");
     },
 
-    // TODO: Implement
-    async getRecentCourses(): Promise<CourseResponse[]> {
-      const dtos = await api.get<CourseReponse[]>("/api/courses/recent/instructor");
-      return dtos;
-    },
-
     // TODO
     async getAnnouncements(): Promise<AnnouncementDto[]> {
       return api.get<AnnouncementDto[]>("/api/instructor/announcements");
