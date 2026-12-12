@@ -1,4 +1,6 @@
 using Backend.Api.Services.Assessments;
+using System.Security.Cryptography;
+using Microsoft.Extensions.Configuration;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,6 +17,8 @@ public class ApiStartupTests
         {
             // Skip development data seeding while exercising development-style DI validation.
             builder.UseEnvironment("Testing");
+            builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Jwt:Key"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)) }));
             builder.UseDefaultServiceProvider(options =>
             {
                 options.ValidateOnBuild = true;

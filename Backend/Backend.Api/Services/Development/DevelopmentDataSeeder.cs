@@ -27,6 +27,12 @@ public static class DevelopmentDataSeeder
     public const string StudentEmail = "dev.student@vp-lms.local";
     public const string StudentPassword = "Student123!";
 
+    internal static bool IsFixtureEmail(string email) =>
+        email.Equals(InstructorEmail, StringComparison.OrdinalIgnoreCase) ||
+        email.Equals(OtherInstructorEmail, StringComparison.OrdinalIgnoreCase) ||
+        email.Equals(StudentEmail, StringComparison.OrdinalIgnoreCase) ||
+        email.Equals(OtherStudentEmail, StringComparison.OrdinalIgnoreCase);
+
     private const string ProgrammingCourseTitle = "Introduction to Programming";
     private const string ProtectedAssessmentTitle = "Password-Protected Programming Check";
     private const string GroupedAssessmentTitle = "Grouped Programming Check";
@@ -45,7 +51,11 @@ public static class DevelopmentDataSeeder
         var dbFactory = scope.ServiceProvider
             .GetRequiredService<IDbContextFactory<AppDbContext>>();
         await using var db = await dbFactory.CreateDbContextAsync();
+        await SeedAsync(db, Directory.GetCurrentDirectory());
+    }
 
+    internal static async Task SeedAsync(AppDbContext db, string contentRoot)
+    {
         // USERS
 
         var instructor = await EnsureUserAsync(
@@ -167,9 +177,9 @@ public static class DevelopmentDataSeeder
         {
             var lesson = await FindLessonFixtureAsync(db, activity.Id);
             if (lesson is null)
-                db.Lessons.Add(new Lesson { ActivityId = activity.Id, ContentMarkdown = File.ReadAllText("markdown-sample-data.md") });
+                db.Lessons.Add(new Lesson { ActivityId = activity.Id, ContentMarkdown = File.ReadAllText(Path.Combine(contentRoot, "markdown-sample-data.md")) });
             else if (!lesson.IsDeleted && lesson.ContentMarkdown == LegacyWelcomeLesson)
-                lesson.ContentMarkdown = File.ReadAllText("markdown-sample-data.md");
+                lesson.ContentMarkdown = File.ReadAllText(Path.Combine(contentRoot, "markdown-sample-data.md"));
         }
 
         var assignmentActivity = await FindOrCreateWelcomeActivityAsync(db, module.Id, ActivityType.Assignment, 2, "Welcome Assignment");
@@ -383,6 +393,9 @@ public static class DevelopmentDataSeeder
 
         if (user is not null)
         {
+            if (user.Role == UserRoles.Admin)
+                throw new InvalidOperationException("A reserved development fixture identity belongs to an administrator.");
+
             user.Role = role;
             user.FirstName = firstname;
             user.LastName = lastname;

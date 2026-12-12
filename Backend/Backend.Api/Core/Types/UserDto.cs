@@ -28,18 +28,18 @@ public record UserStatResponse(
 );
 
 public record UserCreateRequest(
-    string Email,
-    string FirstName,
-    string LastName,
-    string Password,
-    IFormFile AvatarFile,
-    UserRoles Role
-);
-
-public record UserPatchRequest(
     string? Email,
     string? FirstName,
     string? LastName,
     string? Password,
-    IFormFile? AvatarFile
+    string? Role
 );
+
+public sealed record UserPatchRequest
+{
+    public string? Email { get; init; }
+    public string? FirstName { get; init; }
+    public string? LastName { get; init; }
+    public string? Password { get; init; }
+    public IFormFile? AvatarFile { get; init; }
+}

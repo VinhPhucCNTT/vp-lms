@@ -1,5 +1,8 @@
+using System.Text.Json;
 using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
+using Backend.Api.Services.Common;
+using Backend.Persistence.Entities.Users;
 using Backend.Api.Services.Users;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -10,23 +13,25 @@ namespace Backend.Api.Endpoints;
 
 public static class UserEndpoints
 {
+    private const int CreateBodyLimit = 8 * 1024;
+    private static readonly Error InvalidCreateJson = new("user.invalid_json", "Send a JSON account object.");
+
     public static void AddUserEndpoints(this IEndpointRouteBuilder route)
     {
         var user = route.MapGroup("/api/user").WithTags("Users");
 
         user.MapGet("{id}", HandleGetById).RequireAuthorization();
         user.MapGet("{id}/stat", HandleGetUserStat).RequireAuthorization();
-        user.MapGet("query", HandleQuery).RequireAuthorization();
 
-        user.MapPost("", HandleCreate).RequireAuthorization("IsAdmin");
-        user.MapPatch("{id}", HandleUpdate).RequireAuthorization();
-        user.MapDelete("{id}", HandleDelete).RequireAuthorization();
+        user.MapPost("", HandleCreate)
+            .RequireAuthorization("IsAdmin")
+            .Produces<UserResponse>(StatusCodes.Status201Created)
+            .WithMetadata(new RequestSizeLimitAttribute(CreateBodyLimit))
+            .AddEndpointFilter(AntiforgeryEndpoints.ValidateMutationAsync);
 
         user.MapPatch("", HandleUpdateSelf).RequireAuthorization();
 
         user.MapGet("{id}/check", HandleCheckActive).RequireAuthorization();
-        user.MapPost("{id}/activate", HandleActivate).RequireAuthorization();
-        user.MapPost("{id}/deactivate", HandleDeactivate).RequireAuthorization();
     }
 
     private static async
@@ -34,11 +39,15 @@ public static class UserEndpoints
         HandleGetById(
             string id,
             SqidsEncoder<long> sqidsEncoder,
-            [FromServices] IUserService userService)
+            [FromServices] IUserService userService,
+            CurrentUserService caller)
     {
         var decoded = sqidsEncoder.Decode(id);
         if (decoded.Count != 1)
             return TypedResults.BadRequest();
+
+        if (!CanReadUser(caller, decoded[0]))
+            return TypedResults.NotFound();
 
         var result = await userService.GetUserByIdAsync(decoded[0]);
         return result is not null
@@ -51,11 +60,15 @@ public static class UserEndpoints
         HandleGetUserStat(
             string id,
             SqidsEncoder<long> sqidsEncoder,
-            [FromServices] IUserService userService)
+            [FromServices] IUserService userService,
+            CurrentUserService caller)
     {
         var decoded = sqidsEncoder.Decode(id);
         if (decoded.Count != 1)
             return TypedResults.BadRequest();
+
+        if (!CanReadUser(caller, decoded[0]))
+            return TypedResults.NotFound();
 
         var result = await userService.GetUserStatAsync(decoded[0]);
         return result is not null
@@ -63,100 +76,60 @@ public static class UserEndpoints
             : TypedResults.NotFound();
     }
 
-    private static async
-        Task<Ok<PaginatedResponse<UserResponse>>>
-        HandleQuery(
-            [AsParameters] UserQueryRequest query,
-            [FromServices] IUserService userService)
+    private static async Task<IResult> HandleCreate(
+        HttpRequest request, IUserService userService, CancellationToken ct)
     {
-        var results = await userService.QueryUsersAsync(query);
-        return TypedResults.Ok(results);
-    }
+        if (request.ContentLength > CreateBodyLimit)
+            return TypedResults.StatusCode(StatusCodes.Status413PayloadTooLarge);
+        if (!request.HasJsonContentType())
+            return TypedResults.BadRequest(InvalidCreateJson);
 
-    private static async
-        Task<IResult>
-        HandleCreate(
-            [FromForm] UserCreateRequest request,
-            HttpContext context,
-            IAntiforgery antiforgery,
-            [FromServices] IUserService userService)
-    {
+        UserCreateRequest? account;
         try
         {
-            await antiforgery.ValidateRequestAsync(context);
+            var body = new byte[CreateBodyLimit + 1];
+            var length = await request.Body.ReadAtLeastAsync(body, body.Length, throwOnEndOfStream: false, ct);
+            if (length > CreateBodyLimit)
+                return TypedResults.StatusCode(StatusCodes.Status413PayloadTooLarge);
+
+            account = JsonSerializer.Deserialize<UserCreateRequest>(body.AsSpan(0, length), JsonSerializerOptions.Web);
         }
-        catch (AntiforgeryValidationException)
+        catch (BadHttpRequestException bodyError) when (bodyError.StatusCode == StatusCodes.Status413PayloadTooLarge)
         {
-            return TypedResults.BadRequest("Antiforgery validation failed.");
+            return TypedResults.StatusCode(StatusCodes.Status413PayloadTooLarge);
         }
-
-        var result = await userService.CreateUserAsync(request);
-        return TypedResults.Ok(result);
-    }
-
-    private static async
-        Task<IResult>
-        HandleUpdate(
-            string id,
-            [FromForm] UserPatchRequest request,
-            SqidsEncoder<long> sqidsEncoder,
-            [FromServices] IUserService userService,
-            HttpContext context,
-            IAntiforgery antiforgery)
-    {
-        try
+        catch (JsonException)
         {
-            await antiforgery.ValidateRequestAsync(context);
+            return TypedResults.BadRequest(InvalidCreateJson);
         }
-        catch (AntiforgeryValidationException)
+        if (account is null)
+            return TypedResults.BadRequest(InvalidCreateJson);
+
+        var result = await userService.CreateUserAsync(account, ct);
+        if (result.IsSuccess)
+            return TypedResults.Created($"/api/user/{result.Value!.Id}", result.Value);
+
+        var error = result.Error!;
+        return error.Code switch
         {
-            return TypedResults.BadRequest("Antiforgery validation failed.");
-        }
-
-        var decoded = sqidsEncoder.Decode(id);
-        if (decoded.Count != 1)
-            return TypedResults.BadRequest();
-
-        var result = await userService.UpdateUserAsync(decoded[0], request);
-        if (!result.IsSuccess)
-        {
-            return result.Error!.Code switch
-            {
-                "user.upload" => (Results<Ok<UserResponse>, BadRequest, NotFound, InternalServerError>)TypedResults.InternalServerError(),
-                // "user.not_found"
-                _ => (Results<Ok<UserResponse>, BadRequest, NotFound, InternalServerError>)TypedResults.NotFound(),
-            };
-        }
-
-        return TypedResults.Ok(result.Value);
-    }
-
-    private static async
-        Task<Results<Ok, BadRequest, NotFound>>
-        HandleDelete(
-            string id,
-            SqidsEncoder<long> sqidsEncoder,
-            [FromServices] IUserService userService)
-    {
-        var decoded = sqidsEncoder.Decode(id);
-        if (decoded.Count != 1)
-            return TypedResults.BadRequest();
-
-        var result = await userService.DeleteUserAsync(decoded[0]);
-        return result
-            ? TypedResults.Ok()
-            : TypedResults.NotFound();
+            "user.duplicate_email" => TypedResults.Conflict(error),
+            "user.creation_unconfirmed" => TypedResults.Json(error, statusCode: StatusCodes.Status500InternalServerError),
+            _ => TypedResults.BadRequest(error)
+        };
     }
 
     private static async
         Task<IResult>
         HandleUpdateSelf(
-            [FromForm] UserPatchRequest request,
+            [FromForm] UserPatchRequest? request,
             [FromServices] IUserService userService,
             HttpContext context,
             IAntiforgery antiforgery,
             CancellationToken ct)
     {
+        if (request is null)
+            return TypedResults.BadRequest();
+
         try
         {
             await antiforgery.ValidateRequestAsync(context);
@@ -167,57 +140,32 @@ public static class UserEndpoints
         }
 
         var result = await userService.UpdateSelfAsync(request, ct);
-        return result.IsSuccess
-            ? TypedResults.Ok(result.Value)
+        if (result.IsSuccess)
+            return TypedResults.Ok(result.Value);
+        return result.Error!.Code == "user.reserved_email"
+            ? TypedResults.BadRequest(result.Error)
             : TypedResults.NotFound();
     }
 
     private static async
-        Task<Results<Ok<bool>, BadRequest>>
+        Task<Results<Ok<bool>, BadRequest, NotFound>>
         HandleCheckActive(
             string id,
             SqidsEncoder<long> sqidsEncoder,
-            [FromServices] IUserService userService)
+            [FromServices] IUserService userService,
+            CurrentUserService caller)
     {
         var decoded = sqidsEncoder.Decode(id);
         if (decoded.Count != 1)
             return TypedResults.BadRequest();
+
+        if (!CanReadUser(caller, decoded[0]))
+            return TypedResults.NotFound();
 
         var result = await userService.IsUserActiveAsync(decoded[0]);
         return TypedResults.Ok(result);
     }
 
-    private static async
-        Task<Results<Ok, BadRequest, NotFound>>
-        HandleActivate(
-            string id,
-            SqidsEncoder<long> sqidsEncoder,
-            [FromServices] IUserService userService)
-    {
-        var decoded = sqidsEncoder.Decode(id);
-        if (decoded.Count != 1)
-            return TypedResults.BadRequest();
-
-        var result = await userService.ActivateUserAsync(decoded[0]);
-        return result
-            ? TypedResults.Ok()
-            : TypedResults.NotFound();
-    }
-
-    private static async
-        Task<Results<Ok, BadRequest, NotFound>>
-        HandleDeactivate(
-            string id,
-            SqidsEncoder<long> sqidsEncoder,
-            [FromServices] IUserService userService)
-    {
-        var decoded = sqidsEncoder.Decode(id);
-        if (decoded.Count != 1)
-            return TypedResults.BadRequest();
-
-        var result = await userService.DeactivateUserAsync(decoded[0]);
-        return result
-            ? TypedResults.Ok()
-            : TypedResults.NotFound();
-    }
+    private static bool CanReadUser(CurrentUserService caller, long id) =>
+        caller.UserId == id || caller.Principal?.IsInRole(nameof(UserRoles.Admin)) == true;
 }

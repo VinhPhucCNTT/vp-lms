@@ -11,6 +11,8 @@ import { EmptyState } from "@/shared/components/api-states";
 import type { UserRole } from "@/types";
 import { sampleUsers } from "../admin-sample-data";
 import { cn } from "@/lib/utils";
+import { CreateAccountDialog } from "../components/create-account-dialog";
+import { useAuth } from "@/features/auth/auth-context";
 
 const roleColors: Record<UserRole, string> = {
   student: "bg-info text-info-foreground",
@@ -25,6 +27,11 @@ const statusColors: Record<(typeof sampleUsers)[number]["status"], string> = {
 };
 
 export function UserManagement() {
+  const { user } = useAuth();
+  const [saved, setSaved] = React.useState<{
+    firstName: string; lastName: string; email: string; role: number;
+  } | null>(null);
+  React.useLayoutEffect(() => setSaved(null), [user]);
   const [search, setSearch] = React.useState("");
   const [roleFilter, setRoleFilter] = React.useState<string>("all");
   const [statusFilter, setStatusFilter] = React.useState<string>("all");
@@ -37,9 +44,16 @@ export function UserManagement() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="User Management" description="Browse sample accounts by name, role, or status."
+      <PageHeader title="User Management"
         breadcrumbs={[{ label: "Dashboard", href: "/admin" }, { label: "Users" }]}
-        actions={<Badge variant="outline">Interface prototype · Sample data</Badge>} />
+        actions={<CreateAccountDialog onCreated={setSaved} onOpen={() => setSaved(null)} />} />
+
+      {saved && <Card className="gap-1 p-4" role="status">
+        <p className="font-medium">Account created</p>
+        <p>{saved.firstName} {saved.lastName} · {saved.email} · {saved.role === 0 ? "Student" : "Instructor"}</p>
+      </Card>}
+
+      <Badge variant="outline">Directory prototype · Sample data</Badge>
 
       <div className="flex flex-wrap items-center gap-4">
         <div className="relative flex-1 max-w-md">

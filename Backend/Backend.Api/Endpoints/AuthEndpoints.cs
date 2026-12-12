@@ -1,3 +1,4 @@
+using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
 using Backend.Api.Services.Auth;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -12,7 +13,6 @@ public static class AuthEndpoints
 
         auth.MapGet("/", HandleGet).WithDescription("Authentication check.").RequireAuthorization();
         auth.MapPost("login", HandleLogin).WithDescription("Login.");
-        auth.MapPost("register", HandleRegister).WithDescription("Create an account.");
     }
 
     private static async
@@ -20,23 +20,15 @@ public static class AuthEndpoints
         HandleGet() => TypedResults.Ok();
 
     private static async
-        Task<Results<Ok<LoginResponse>, BadRequest>>
+        Task<Results<Ok<LoginResponse>, BadRequest<Error>>>
         HandleLogin(LoginRequest dto, IAuthenticationService authService, CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(dto.Email) || string.IsNullOrEmpty(dto.Password))
+            return TypedResults.BadRequest(new Error("auth.required_fields", "Email and password are required."));
+
         var response = await authService.LoginAsync(dto, ct);
         if (response is null)
-            return TypedResults.BadRequest();
-
-        return TypedResults.Ok(response);
-    }
-
-    private static async
-        Task<Results<Ok<RegisterResponse>, BadRequest>>
-        HandleRegister(RegisterRequest dto, IAuthenticationService authService, CancellationToken ct)
-    {
-        var response = await authService.RegisterAsync(dto, ct);
-        if (response is null)
-            return TypedResults.BadRequest();
+            return TypedResults.BadRequest(new Error("auth.invalid_credentials", "Invalid email or password."));
 
         return TypedResults.Ok(response);
     }

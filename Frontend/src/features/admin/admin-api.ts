@@ -85,9 +85,8 @@ export const adminUserApi = {
     return dtos.map(mapUser);
   },
 
-  async createUser(data: { firstName: string; lastName: string; email: string; role: string }): Promise<User> {
-    const dto = await api.post<UserDto>("/api/admin/users", data);
-    return mapUser(dto);
+  createUser(data: CreateAccountRequest, signal: AbortSignal): Promise<unknown> {
+    return api.post<unknown>("/api/user", data, { signal });
   },
 
   async updateUser(userId: string, data: Partial<UserDto>): Promise<User> {
@@ -107,3 +106,11 @@ export const adminUserApi = {
     await api.post(`/api/admin/users/${userId}/activate`);
   },
 };
+
+export interface CreateAccountRequest {
+  firstName: string;
+  lastName: string;
+  email: string;
+  password: string;
+  role: "Student" | "Instructor";
+}

@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Microsoft.AspNetCore.DataProtection;
 using Backend.Api.Core.Types;
 using Backend.Persistence.Data;
 using Microsoft.AspNetCore.Hosting;
@@ -21,6 +22,7 @@ public sealed class WorkspaceApiFactory : IAsyncLifetime
     internal IDbContextFactory<AppDbContext> DbFactory =>
         host!.Services.GetRequiredService<IDbContextFactory<AppDbContext>>();
     internal string StorageRoot => storage!.FullName;
+    internal string ContentRoot => host!.Services.GetRequiredService<IWebHostEnvironment>().ContentRootPath;
 
     public async Task InitializeAsync()
     {
@@ -30,6 +32,7 @@ public sealed class WorkspaceApiFactory : IAsyncLifetime
         host = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
+            builder.ConfigureServices(services => services.AddDataProtection().UseEphemeralDataProtectionProvider());
             builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(
                 new Dictionary<string, string?>
                 {

@@ -1,12 +1,16 @@
 using AutoMapper;
 using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
+using Backend.Api.Core.Validators;
 using Backend.Api.Services.Common;
 using Backend.Api.Services.Content;
+using Backend.Api.Services.Development;
 using Backend.Persistence.Data;
 using Backend.Persistence.Entities.Users;
 using Isopoh.Cryptography.Argon2;
+using FluentValidation;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Backend.Api.Services.Users;
 
@@ -18,7 +22,7 @@ public interface IUserService
 
     public Task<PaginatedResponse<UserResponse>> QueryUsersAsync(UserQueryRequest query, CancellationToken ct = default);
 
-    public Task<UserResponse> CreateUserAsync(UserCreateRequest dto, CancellationToken ct = default);
+    public Task<Result<UserResponse>> CreateUserAsync(UserCreateRequest dto, CancellationToken ct = default);
 
     public Task<Result<UserResponse>> UpdateUserAsync(long userId, UserPatchRequest dto, CancellationToken ct = default);
 
@@ -36,6 +40,8 @@ public interface IUserService
 public class UserService(
     IFileService fileService,
     IDbContextFactory<AppDbContext> dbFactory,
+    DbContextOptions<AppDbContext> dbOptions,
+    IValidator<AccountCredentials> accountValidator,
     CurrentUserService currentUserService,
     IMapper mapper,
     ILogger<UserService> logger) : IUserService
@@ -110,21 +116,42 @@ public class UserService(
             list);
     }
 
-    public async Task<UserResponse> CreateUserAsync(UserCreateRequest dto, CancellationToken ct = default)
+    public async Task<Result<UserResponse>> CreateUserAsync(UserCreateRequest dto, CancellationToken ct = default)
     {
-        await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var hashedPassword = Argon2.Hash(dto.Password);
-        var user = new User
+        var role = AccountProvisioning.ResolveCreatableRole(dto.Role);
+        if (role is null)
+            return Result.Failure<UserResponse>("user.invalid_role", "Select Student or Instructor.");
+
+        var details = new AccountCredentials(dto.Email, dto.FirstName, dto.LastName, dto.Password).TrimIdentity();
+        var validation = await accountValidator.ValidateAsync(details, ct);
+        if (!validation.IsValid)
+            return Result.Failure<UserResponse>("user.invalid_account", validation.Errors[0].ErrorMessage);
+
+        // Keep provider errors and sensitive values out of provisioning logs, including failed inserts.
+        var options = new DbContextOptionsBuilder<AppDbContext>(dbOptions)
+            .UseLoggerFactory(NullLoggerFactory.Instance)
+            .EnableSensitiveDataLogging(false)
+            .Options;
+        await using var db = new AppDbContext(options);
+        try
         {
-            Email = dto.Email,
-            PasswordHash = hashedPassword,
-            FirstName = dto.FirstName,
-            LastName = dto.LastName,
-            Role = dto.Role
-        };
-        db.Users.Add(user);
-        await db.SaveChangesAsync(ct);
-        return _mapper.Map<UserResponse>(user);
+            if (await AccountProvisioning.EmailExistsAsync(db, details.Email!, ct))
+                return Result.Failure<UserResponse>(AccountProvisioning.DuplicateEmail);
+
+            var user = AccountProvisioning.NewUser(details, role.Value);
+            db.Users.Add(user);
+            await db.SaveChangesAsync(ct);
+            return Result.Success(_mapper.Map<UserResponse>(user));
+        }
+        catch (DbUpdateException error) when (AccountProvisioning.IsDuplicateEmail(error))
+        {
+            return Result.Failure<UserResponse>(AccountProvisioning.DuplicateEmail);
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogError("Could not confirm account provisioning.");
+            return Result.Failure<UserResponse>("user.creation_unconfirmed", "Could not confirm account creation.");
+        }
     }
 
     public async Task<Result<UserResponse>> UpdateUserAsync(long userId, UserPatchRequest dto, CancellationToken ct = default)
@@ -169,6 +196,9 @@ public class UserService(
         var user = await db.Users.Where(u => u.IsActive).FirstOrDefaultAsync(u => u.Id == currentUserId, cancellationToken: ct);
         if (user == null)
             return Result<UserResponse>.Failure(UserErrors.NotFound);
+
+        if (dto.Email is not null && dto.Email != user.Email && DevelopmentDataSeeder.IsFixtureEmail(dto.Email))
+            return Result.Failure<UserResponse>("user.reserved_email", "This email is reserved for a development fixture.");
 
         if (dto.Password is not null)
             user.PasswordHash = Argon2.Hash(dto.Password);

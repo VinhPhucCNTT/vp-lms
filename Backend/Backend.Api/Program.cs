@@ -17,6 +17,7 @@ using Backend.Api.Services.Assessments.Graders;
 using Backend.Api.Services.Assessments.Validators;
 using Backend.Api.Services.Common;
 using Backend.Api.Services.Development;
+using Backend.Api.Services.Users;
 using Backend.Persistence.Data;
 using Backend.Persistence.Entities.Users;
 using FluentValidation;
@@ -28,9 +29,36 @@ using Scalar.AspNetCore;
 using Sqids;
 
 var convertAssessmentPasswords = args is ["--convert-assessment-passwords"];
-var builder = WebApplication.CreateBuilder(convertAssessmentPasswords ? [] : args);
+var provisionAdmin = args.Contains("--provision-initial-admin", StringComparer.OrdinalIgnoreCase);
+if (provisionAdmin && args.Length != 1)
+{
+    Console.Error.WriteLine("Use --provision-initial-admin without additional application arguments.");
+    Environment.ExitCode = 2;
+    return;
+}
+
+var maintenance = convertAssessmentPasswords || provisionAdmin;
+var builder = WebApplication.CreateBuilder(maintenance ? [] : args);
 
 builder.Logging.ClearProviders();
+builder.Services.AddDbContextFactory<AppDbContext>(options =>
+{
+    options
+        .UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection"))
+        .UseSnakeCaseNamingConvention();
+});
+
+if (maintenance)
+{
+    await using var maintenanceHost = builder.Build();
+    var factory = maintenanceHost.Services.GetRequiredService<IDbContextFactory<AppDbContext>>();
+    if (provisionAdmin)
+        Environment.ExitCode = await InitialAdminCommand.RunAsync(builder.Configuration, factory);
+    else
+        Console.WriteLine($"Processed {await AssessmentPassword.ConvertLegacyAsync(factory)} legacy assessment password record(s).");
+    return;
+}
+
 builder.Logging.AddConsole();
 
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
@@ -78,6 +106,7 @@ builder.Services.AddOpenApi(options => options.AddDocumentTransformer<BearerSecu
 // Authorization
 builder.Services.AddAuthorization();
 builder.Services.AddAuthorizationBuilder()
+    .AddPolicy("IsAdmin", options => options.RequireAuthenticatedUser().RequireRole(nameof(UserRoles.Admin)))
     .AddPolicy("IsStudent", options =>
     {
         options.RequireAuthenticatedUser();
@@ -88,13 +117,6 @@ builder.Services.AddAuthorizationBuilder()
         options.RequireAuthenticatedUser();
         options.RequireRole(nameof(UserRoles.Instructor), nameof(UserRoles.Admin));
     });
-
-builder.Services.AddDbContextFactory<AppDbContext>(options =>
-{
-    options
-        .UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection"))
-        .UseSnakeCaseNamingConvention();
-});
 
 builder.Services.Configure<Backend.Api.Core.Common.FileOptions>(
     builder.Configuration.GetSection("FileStorage"));
@@ -110,36 +132,33 @@ builder.Services.AddSingleton(_ =>
 
 // [[ AUTHENTICATION ]]
 
+builder.Services.AddSingleton(sp => JwtSigningKey.FromConfiguration(sp.GetRequiredService<IConfiguration>()));
 builder.Services.AddAuthentication(options =>
 {
     options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
     options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
 })
-.AddJwtBearer(options =>
-{
-    var jwtSettings = builder.Configuration.GetSection("Jwt");
-    var key = System.Text.Encoding.UTF8.GetBytes(jwtSettings["Key"]!);
-    options.TokenValidationParameters = new TokenValidationParameters
+.AddJwtBearer();
+builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
+    .Configure<SymmetricSecurityKey>((options, key) =>
     {
-        ValidateIssuer = true,
-        ValidateAudience = true,
-        ValidateLifetime = true,
-        ValidateIssuerSigningKey = true,
+        var jwtSettings = builder.Configuration.GetSection("Jwt");
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidateAudience = true,
+            ValidateLifetime = true,
+            ValidateIssuerSigningKey = true,
 
-        ValidIssuer = jwtSettings["Issuer"],
-        ValidAudience = jwtSettings["Audience"],
-        IssuerSigningKey = new SymmetricSecurityKey(key),
+            ValidIssuer = jwtSettings["Issuer"],
+            ValidAudience = jwtSettings["Audience"],
+            ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
+            IssuerSigningKey = key,
 
-        RoleClaimType = ClaimTypes.Role,
-        NameClaimType = JwtRegisteredClaimNames.Sub
-    };
-
-    // DEBUG
-    options.Events = new JwtBearerEvents
-    {
-        OnTokenValidated = _ => Task.CompletedTask
-    };
-});
+            RoleClaimType = ClaimTypes.Role,
+            NameClaimType = JwtRegisteredClaimNames.Sub
+        };
+    });
 
 builder.Services.AddHttpContextAccessor();
 // Automapper
@@ -204,14 +223,8 @@ if (builder.Configuration.GetValue<bool>("JudgeIntegration:Enabled"))
 }
 
 var app = builder.Build();
-if (convertAssessmentPasswords)
-{
-    await using var conversionHost = app;
-    var factory = app.Services.GetRequiredService<IDbContextFactory<AppDbContext>>();
-    var converted = await AssessmentPassword.ConvertLegacyAsync(factory);
-    Console.WriteLine($"Processed {converted} legacy assessment password record(s).");
-    return;
-}
+// Validate the effective configuration before seeding or accepting traffic.
+_ = app.Services.GetRequiredService<SymmetricSecurityKey>();
 
 if (!app.Environment.IsDevelopment())
     app.UseHttpsRedirection();

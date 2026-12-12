@@ -16,18 +16,3 @@ public record LoginResponse(
     bool IsActive,
     UserRoles Role
 );
-
-public record RegisterRequest(
-    string Email,
-    string Password,
-    string FirstName,
-    string LastName,
-    UserRoles Role
-);
-
-public record RegisterResponse(
-    string Email,
-    string FirstName,
-    string LastName,
-    UserRoles Role
-);

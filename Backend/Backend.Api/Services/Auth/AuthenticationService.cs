@@ -1,6 +1,5 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
-using System.Text;
 using Backend.Api.Core.Types;
 using Backend.Persistence.Data;
 using Backend.Persistence.Entities.Users;
@@ -14,13 +13,13 @@ namespace Backend.Api.Services.Auth;
 public interface IAuthenticationService
 {
     public Task<LoginResponse?> LoginAsync(LoginRequest dto, CancellationToken ct = default);
-    public Task<RegisterResponse?> RegisterAsync(RegisterRequest dto, CancellationToken ct = default);
 }
 
 public class AuthenticationService(
     IConfiguration config,
     IDbContextFactory<AppDbContext> contextFactory,
-    SqidsEncoder<long> sqidsEncoder) : IAuthenticationService
+    SqidsEncoder<long> sqidsEncoder,
+    SymmetricSecurityKey signingKey) : IAuthenticationService
 {
     private readonly IConfiguration _config = config;
     private readonly IDbContextFactory<AppDbContext> _contextFactory = contextFactory;
@@ -39,7 +38,7 @@ public class AuthenticationService(
         if (user is null)
             return null;
 
-        if (!Argon2.Verify(user.PasswordHash, dto.Password))
+        if (!Argon2.Verify(user.PasswordHash, dto.Password) || !user.IsActive)
             return null;
 
         var encodedFileId = user.AvatarFileId is long id
@@ -56,39 +55,9 @@ public class AuthenticationService(
                 user.Role);
     }
 
-    public async
-        Task<RegisterResponse?>
-        RegisterAsync(
-            RegisterRequest dto,
-            CancellationToken ct = default)
-    {
-        await using var dbContext = await _contextFactory.CreateDbContextAsync(ct);
-
-        if (await dbContext.Users.AnyAsync(u => u.Email == dto.Email, ct))
-            return null;
-
-        var hashedPassword = Argon2.Hash(dto.Password);
-        var user = new User
-        {
-            Email = dto.Email,
-            PasswordHash = hashedPassword,
-            FirstName = dto.FirstName,
-            LastName = dto.LastName,
-            Role = dto.Role
-        };
-
-        dbContext.Users.Add(user);
-        await dbContext.SaveChangesAsync(ct);
-
-        return new RegisterResponse(user.Email, user.FirstName, user.LastName, user.Role);
-    }
-
     private string GenerateToken(User user)
     {
         var jwtSettings = _config.GetSection("Jwt");
-        var key = new SymmetricSecurityKey(
-            Encoding.UTF8.GetBytes(jwtSettings["Key"]!));
-
         var claims = new List<Claim>
         {
             new(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
@@ -97,7 +66,7 @@ public class AuthenticationService(
         };
 
         var creds = new SigningCredentials(
-            key, SecurityAlgorithms.HmacSha256);
+            signingKey, SecurityAlgorithms.HmacSha256);
 
         var token = new JwtSecurityToken(
             issuer: jwtSettings["Issuer"],

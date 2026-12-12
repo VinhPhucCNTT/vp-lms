@@ -39,6 +39,6 @@ Remove-Item Env:VP_LMS_TEST_DB
 
 Use a quoted password value in the connection string if it contains semicolons. The environment variable is visible to processes inheriting that shell environment. Avoid storing it in checked-in files or shared shell profiles.
 
-The test host validates the target before it starts and checks the connection resolved by the API before applying the existing EF migrations. Use an empty database for the first run. The tests own and clean up only their fixture records. Use one test process at a time per database.
+The test host validates the target before it starts and checks the connection resolved by the API before applying the existing EF migrations. It supplies its own isolated JWT signing key. Use an empty database for the first run. The tests own and clean up only their fixture records. Use one test process at a time per database.
 
 If the integration suite fails during setup, check that `VP_LMS_TEST_DB` is set in the shell running the tests. It must explicitly name the database and role above, use a single loopback host, and omit connection options. If the server is unreachable or rejects login, confirm the port and credentials by running `psql -h 127.0.0.1 -p 5432 -U vp_lms_integration_runner -d vp_lms_integration_tests -W`. A selected integration suite fails if setup is unavailable.

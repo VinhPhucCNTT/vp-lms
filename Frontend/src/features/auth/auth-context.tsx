@@ -42,13 +42,21 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
             setStoredUser(mapped);
             return true;
         } catch (err: unknown) {
-            if (err instanceof ApiError) {
-                setLoginError(err.message);
-            } else if (err instanceof Error) {
-                setLoginError(err.message);
-            } else {
-                setLoginError("Unable to sign in. Please try again.");
+            const body = err instanceof ApiError ? err.body : undefined;
+            const code = body && typeof body === "object" && "code" in body ? body.code : undefined;
+            let message = "Unable to sign in right now. Please try again.";
+            if (err instanceof ApiError && err.status === 0) {
+                message = "Unable to reach the server. Please check your connection and try again.";
+            } else if (err instanceof ApiError && err.status === 400) {
+                if (code === "auth.invalid_credentials") {
+                    message = "Invalid email or password.";
+                } else if (code === "auth.required_fields") {
+                    message = "Email and password are required.";
+                } else {
+                    message = "The sign-in request could not be validated. Check your email and password and try again.";
+                }
             }
+            setLoginError(message);
             return false;
         }
     }, []);
