@@ -70,10 +70,10 @@ export function AdminDashboard() {
         <div className="space-y-6">
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2"><ShieldCheckIcon className="size-5" />Browse samples</CardTitle>
+              <CardTitle className="flex items-center gap-2"><ShieldCheckIcon className="size-5" />Browse administration</CardTitle>
             </CardHeader>
             <CardContent className="space-y-2">
-              <Button asChild variant="outline" className="w-full justify-start"><Link to="/admin/users"><UsersIcon className="size-4" />View sample users</Link></Button>
+              <Button asChild variant="outline" className="w-full justify-start"><Link to="/admin/users"><UsersIcon className="size-4" />View users</Link></Button>
               <Button asChild variant="outline" className="w-full justify-start"><Link to="/admin/courses"><BookOpenIcon className="size-4" />View sample courses</Link></Button>
             </CardContent>
           </Card>

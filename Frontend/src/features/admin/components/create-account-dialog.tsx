@@ -39,7 +39,7 @@ const savedAccount = z.object({
   createdAt: z.string().refine((value) => Number.isFinite(Date.parse(value))),
 });
 
-const unconfirmed = "Account creation could not be confirmed. Check whether the account can sign in before submitting again.";
+const unconfirmed = "Account creation could not be confirmed. Search the directory for the submitted email before trying again. A match shows an existing account, but does not confirm this request or its password.";
 
 export function CreateAccountDialog({ onCreated, onOpen }: {
   onCreated: (account: z.infer<typeof savedAccount>) => void;

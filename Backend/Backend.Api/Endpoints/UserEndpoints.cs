@@ -18,6 +18,10 @@ public static class UserEndpoints
 
     public static void AddUserEndpoints(this IEndpointRouteBuilder route)
     {
+        route.MapGet("/api/admin/users", HandleDirectory)
+            .WithTags("Users")
+            .RequireAuthorization("IsAdmin");
+
         var user = route.MapGroup("/api/user").WithTags("Users");
 
         user.MapGet("{id}", HandleGetById).RequireAuthorization();
@@ -32,6 +36,17 @@ public static class UserEndpoints
         user.MapPatch("", HandleUpdateSelf).RequireAuthorization();
 
         user.MapGet("{id}/check", HandleCheckActive).RequireAuthorization();
+    }
+
+    private static async Task<Results<Ok<PaginatedResponse<UserDirectoryRow>>, BadRequest<Error>>> HandleDirectory(
+        string? pageNumber, string? pageSize, string? search, string? role, string? isActive,
+        HttpContext context, IUserService userService, CancellationToken ct)
+    {
+        if (!UserDirectoryRequest.TryCreate(pageNumber, pageSize, search, role, isActive, out var query))
+            return TypedResults.BadRequest(new Error("user.invalid_directory_query", "Invalid directory search, filters or page."));
+
+        context.Response.Headers.CacheControl = "private, no-store";
+        return TypedResults.Ok(await userService.GetDirectoryAsync(query, ct));
     }
 
     private static async

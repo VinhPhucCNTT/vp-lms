@@ -1,3 +1,4 @@
+using System.Data;
 using AutoMapper;
 using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
@@ -11,6 +12,7 @@ using Isopoh.Cryptography.Argon2;
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Sqids;
 
 namespace Backend.Api.Services.Users;
 
@@ -20,7 +22,7 @@ public interface IUserService
 
     public Task<UserStatResponse?> GetUserStatAsync(long userId, CancellationToken ct = default);
 
-    public Task<PaginatedResponse<UserResponse>> QueryUsersAsync(UserQueryRequest query, CancellationToken ct = default);
+    public Task<PaginatedResponse<UserDirectoryRow>> GetDirectoryAsync(UserDirectoryRequest query, CancellationToken ct);
 
     public Task<Result<UserResponse>> CreateUserAsync(UserCreateRequest dto, CancellationToken ct = default);
 
@@ -44,7 +46,8 @@ public class UserService(
     IValidator<AccountCredentials> accountValidator,
     CurrentUserService currentUserService,
     IMapper mapper,
-    ILogger<UserService> logger) : IUserService
+    ILogger<UserService> logger,
+    SqidsEncoder<long> sqids) : IUserService
 {
     private readonly IDbContextFactory<AppDbContext> _dbFactory = dbFactory;
     private readonly IMapper _mapper = mapper;
@@ -85,35 +88,39 @@ public class UserService(
         );
     }
 
-    public async Task<PaginatedResponse<UserResponse>> QueryUsersAsync(UserQueryRequest query, CancellationToken ct = default)
+    public async Task<PaginatedResponse<UserDirectoryRow>> GetDirectoryAsync(UserDirectoryRequest query, CancellationToken ct)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var users = db.Users.AsNoTracking().Where(u => u.IsActive);
+        var users = db.Users.AsNoTracking().Where(u => !u.IsDeleted);
+        if (query.Role is { } role)
+            users = users.Where(u => u.Role == role);
+        if (query.IsActive is { } active)
+            users = users.Where(u => u.IsActive == active);
+        if (query.Search is { } search)
+        {
+            var escaped = search.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_");
+            var pattern = "%" + escaped + "%";
+            users = users.Where(u => EF.Functions.ILike(u.FirstName, pattern, @"\") ||
+                EF.Functions.ILike(u.LastName, pattern, @"\") ||
+                EF.Functions.ILike(u.FirstName + " " + u.LastName, pattern, @"\") ||
+                EF.Functions.ILike(u.Email, pattern, @"\"));
+        }
 
-        if (!string.IsNullOrEmpty(query.Email))
-            users = users.Where(u => u.Email.Contains(query.Email, StringComparison.OrdinalIgnoreCase));
+        var (pageNumber, pageSize) = query.Page;
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        var total = await users.CountAsync(ct);
+        var page = await users
+            .OrderByDescending(u => u.CreatedAt)
+            .ThenByDescending(u => u.Id)
+            .Skip((pageNumber - 1) * pageSize)
+            .Take(pageSize)
+            .Select(u => new { u.Id, u.FirstName, u.LastName, u.Email, u.Role, u.IsActive, u.CreatedAt })
+            .ToListAsync(ct);
+        await transaction.CommitAsync(ct);
 
-        if (!string.IsNullOrEmpty(query.FirstName))
-            users = users.Where(u => u.FirstName.Contains(query.FirstName, StringComparison.OrdinalIgnoreCase));
-
-        if (!string.IsNullOrEmpty(query.LastName))
-            users = users.Where(u => u.LastName.Contains(query.LastName, StringComparison.OrdinalIgnoreCase));
-
-        if (query.Role is not null)
-            users = users.Where(u => u.Role == query.Role);
-
-        var list = await users
-            .OrderBy(u => u.Id)
-            .Select(u => _mapper.Map<UserResponse>(u))
-            .Skip((query.PageNumber - 1) * query.PageSize)
-            .Take(query.PageSize)
-            .ToListAsync(cancellationToken: ct);
-
-        return new PaginatedResponse<UserResponse>(
-            query.PageNumber,
-            query.PageSize,
-            await users.CountAsync(cancellationToken: ct),
-            list);
+        return new PaginatedResponse<UserDirectoryRow>(pageNumber, pageSize, total,
+            page.ConvertAll(u => new UserDirectoryRow(sqids.Encode(u.Id), u.FirstName, u.LastName,
+                u.Email, u.Role.ToString(), u.IsActive, u.CreatedAt)));
     }
 
     public async Task<Result<UserResponse>> CreateUserAsync(UserCreateRequest dto, CancellationToken ct = default)

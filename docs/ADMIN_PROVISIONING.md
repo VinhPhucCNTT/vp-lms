@@ -1,6 +1,6 @@
 # Administrator account provisioning
 
-Milestone 12A uses the existing login page for all three roles. The local operator creates the initial administrator once. An administrator then creates Student and Instructor accounts through **Users → Create account**. The directory on that page still displays labeled sample data.
+The existing login page serves all three roles. The local operator creates the initial administrator once. An administrator then creates Student and Instructor accounts through **Users → Create account** and can find persisted accounts in the live directory.
 
 ## Configure the API signing secret
 
@@ -38,7 +38,15 @@ Email and names are trimmed. Email matching keeps its exact case, and retained s
 
 HTTP `201` returns `id`, `email`, `firstName`, `lastName`, `role` (0 for Student or 1 for Instructor), `avatarFileId`, and `createdAt`. `Location` points to the restricted account detail. Invalid input or antiforgery returns `400`, anonymous requests return `401`, non-admins receive `403`, duplicate email returns `409`, and Kestrel rejects oversized bodies with `413`. There is no public registration route. An interrupted reply can leave the outcome uncertain, and the UI sends no automatic retry.
 
-## Operator acceptance
+The minimum password length applies to newly provisioned accounts. Existing credentials, including development fixture passwords, continue to use the existing login verification.
+
+## Live user directory
+
+Open **Users** to search for accounts by name or email, filter by role or active status, and browse the results. A confirmed creation refreshes the current page and keeps the existing filters. If the account is outside those filters or that page, search for its email. For an unconfirmed creation, a directory match establishes that an account is listed. The interrupted operation and intended password remain unconfirmed. [Milestone 12B acceptance](../PROJECT_STATUS.md#milestone-12b--live-administrator-user-directory)
+
+## Milestone 12A operator acceptance checklist
+
+This checklist records the original 12A acceptance scope, when the directory displayed labeled sample data.
 
 1. Provision an administrator in a disposable migrated environment. Confirm the prompts are masked and that a repeat invocation refuses to create a second administrator.
 2. Start the API with the configured signing secret and judge execution disabled. Start the frontend, sign in as the administrator, and open **Users**. Confirm the sample directory label remains visible.

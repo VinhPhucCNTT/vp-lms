@@ -1,6 +1,7 @@
 import { api } from "@/lib/api-client";
 import { User } from "@/types";
 import { UserDto } from "./user-api";
+import type { PaginatedResponse } from "@/shared/types";
 
 export interface AdminStatsDto {
   totalUsers: number;
@@ -80,9 +81,12 @@ export const adminApi = {
 };
 
 export const adminUserApi = {
-  async getAllUsers(): Promise<User[]> {
-    const dtos = await api.get<UserDto[]>("/api/admin/users");
-    return dtos.map(mapUser);
+  getDirectory(query: UserDirectoryQuery, signal: AbortSignal) {
+    const params = new URLSearchParams({ pageNumber: String(query.pageNumber) });
+    if (query.search) params.set("search", query.search);
+    if (query.role) params.set("role", query.role);
+    if (query.isActive !== undefined) params.set("isActive", String(query.isActive));
+    return api.get<PaginatedResponse<UserDirectoryRow>>(`/api/admin/users?${params}`, { signal });
   },
 
   createUser(data: CreateAccountRequest, signal: AbortSignal): Promise<unknown> {
@@ -106,6 +110,25 @@ export const adminUserApi = {
     await api.post(`/api/admin/users/${userId}/activate`);
   },
 };
+
+export type DirectoryRole = "Student" | "Instructor" | "Admin";
+
+export interface UserDirectoryQuery {
+  pageNumber: number;
+  search: string;
+  role?: DirectoryRole;
+  isActive?: boolean;
+}
+
+export interface UserDirectoryRow {
+  id: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  role: DirectoryRole;
+  isActive: boolean;
+  createdAt: string;
+}
 
 export interface CreateAccountRequest {
   firstName: string;
