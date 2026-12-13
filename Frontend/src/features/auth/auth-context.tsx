@@ -5,14 +5,14 @@ import {
     type LoginRequest,
     type AuthResponse,
     mapAuthUser,
-    getToken,
-    setToken,
-    clearToken,
-    getStoredUser,
-    setStoredUser,
-    clearStoredUser,
     ApiError,
 } from "@/lib/api-client";
+import {
+    endApiSession, getApiSession, hasPendingApiSessionCleanup, incompleteSignOutMessage,
+    retryApiSessionCleanup, startApiSession, subscribeApiSession,
+} from "@/lib/api-session";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 
 type AuthContextType = {
     user: User | null;
@@ -26,9 +26,9 @@ type AuthContextType = {
 const AuthContext = React.createContext<AuthContextType | undefined>(undefined);
 
 function AuthProvider({ children }: { children: React.ReactNode }) {
-    const [user, setUser] = React.useState<User | null>(() => {
-        return getToken() ? getStoredUser() : null;
-    });
+    const session = React.useSyncExternalStore(subscribeApiSession, getApiSession);
+    const cleanupPending = React.useSyncExternalStore(subscribeApiSession, hasPendingApiSessionCleanup);
+    const user = session?.user ?? null;
     const [loginError, setLoginError] = React.useState<string | null>(null);
 
     const login = React.useCallback(async (email: string, password: string, _role: UserRole): Promise<boolean> => {
@@ -36,10 +36,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
         try {
             const payload: LoginRequest = { email, password };
             const res = await api.post<AuthResponse>("/api/auth/login", payload, { skipAuth: true });
-            setToken(res.token);
-            const mapped = mapAuthUser(res);
-            setUser(mapped);
-            setStoredUser(mapped);
+            startApiSession(res.token, mapAuthUser(res));
             return true;
         } catch (err: unknown) {
             const body = err instanceof ApiError ? err.body : undefined;
@@ -62,10 +59,8 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     }, []);
 
     const logout = React.useCallback(() => {
-        setUser(null);
-        clearToken();
-        clearStoredUser();
-    }, []);
+        if (session) endApiSession(session.id);
+    }, [session]);
 
     // // switchRole is kept for API compatibility but is a no-op in real auth
     // const switchRole = React.useCallback((_role: UserRole) => {
@@ -74,7 +69,15 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
 
     return (
         <AuthContext.Provider value={{ user, isAuthenticated: !!user, login, logout, loginError }}>
-            {children}
+            {cleanupPending && (
+                <Alert variant="destructive">
+                    <AlertDescription>
+                        {incompleteSignOutMessage}
+                        <Button type="button" variant="outline" onClick={retryApiSessionCleanup}>Retry sign-out</Button>
+                    </AlertDescription>
+                </Alert>
+            )}
+            <React.Fragment key={session?.id}>{children}</React.Fragment>
         </AuthContext.Provider>
     );
 }

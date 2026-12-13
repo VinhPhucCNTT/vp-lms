@@ -1,44 +1,11 @@
 import type { User, UserRole } from "@/types";
+import { endApiSession, getApiSession, incompleteSignOutMessage } from "./api-session";
 
-const TOKEN_KEY = "lms-token";
-const USER_KEY = "lms-user";
+export { getStoredUser, getToken } from "./api-session";
 const ANTIFORGERY_HEADER = "X-CSRF-TOKEN";
-let sessionGeneration = 0;
 
 export function getBaseUrl(): string {
     return import.meta.env.VITE_API_BASE_URL ?? "http://localhost:5039";
-}
-
-export function getToken(): string | null {
-    return localStorage.getItem(TOKEN_KEY);
-}
-
-export function setToken(token: string): void {
-    localStorage.setItem(TOKEN_KEY, token);
-    sessionGeneration++;
-}
-
-export function clearToken(): void {
-    localStorage.removeItem(TOKEN_KEY);
-    sessionGeneration++;
-}
-
-export function getStoredUser(): User | null {
-    const raw = localStorage.getItem(USER_KEY);
-    if (!raw) return null;
-    try {
-        return JSON.parse(raw) as User;
-    } catch {
-        return null;
-    }
-}
-
-export function setStoredUser(user: User): void {
-    localStorage.setItem(USER_KEY, JSON.stringify(user));
-}
-
-export function clearStoredUser(): void {
-    localStorage.removeItem(USER_KEY);
 }
 
 export class ApiError extends Error {
@@ -58,15 +25,15 @@ type RequestOptions = {
     headers?: Record<string, string>;
     signal?: AbortSignal;
     skipAuth?: boolean;
+    expectedSessionId?: string;
     expireSessionOnAntiforgery401?: boolean;
 };
 
-function expiredSession(isCurrentSession: () => boolean) {
-    // A delayed response must not sign out a different session.
-    if (isCurrentSession()) {
-        clearToken();
-        clearStoredUser();
-    }
+function expiredSession(sessionId?: string) {
+    const current = getApiSession();
+    // If storage cannot be read, cleanup still targets only the initiating record.
+    if (sessionId && (!current || current.id === sessionId) && !endApiSession(sessionId))
+        return new ApiError(401, incompleteSignOutMessage);
     return new ApiError(401, "Your session has expired. Please sign in again.");
 }
 
@@ -96,28 +63,24 @@ async function requestResponse(path: string, opts: RequestOptions = {}): Promise
     const { method = "GET", body, headers = {}, signal, skipAuth = false } = opts;
 
     const url = `${getBaseUrl()}${path}`;
-    const requestToken = getToken();
-    const requestGeneration = sessionGeneration;
-    // A fast same-account sign-in can yield the same JWT string.
-    const isCurrentSession = () => sessionGeneration === requestGeneration && getToken() === requestToken;
+    const requestSession = skipAuth ? null : getApiSession();
+    if (opts.expectedSessionId && requestSession?.id !== opts.expectedSessionId)
+        throw new ApiError(401, "Your sign-in changed before the request was sent.");
+    const requestToken = requestSession?.token;
     const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
     const finalHeaders: Record<string, string> = { ...headers };
 
     if (!isFormData)
         finalHeaders["Content-Type"] = "application/json";
 
-    if (!skipAuth) {
-        if (requestToken) {
-            finalHeaders["Authorization"] = `Bearer ${requestToken}`;
-        }
-    }
+    if (requestToken) finalHeaders["Authorization"] = `Bearer ${requestToken}`;
 
-    if (!skipAuth && requestToken && ["POST", "PUT", "PATCH", "DELETE"].includes(method.toUpperCase())) {
+    if (requestSession && ["POST", "PUT", "PATCH", "DELETE"].includes(method.toUpperCase())) {
         // Only callers that handle the same-tab session transition opt into clearing credentials here.
-        const onUnauthorized = opts.expireSessionOnAntiforgery401 ? () => expiredSession(isCurrentSession) : undefined;
-        finalHeaders[ANTIFORGERY_HEADER] = await getAntiforgeryToken(requestToken, signal, onUnauthorized);
+        const onUnauthorized = opts.expireSessionOnAntiforgery401 ? () => expiredSession(requestSession.id) : undefined;
+        finalHeaders[ANTIFORGERY_HEADER] = await getAntiforgeryToken(requestSession.token, signal, onUnauthorized);
         signal?.throwIfAborted();
-        if (!isCurrentSession())
+        if (getApiSession()?.id !== requestSession.id)
             throw new ApiError(401, "Your sign-in changed before the request was sent.");
     }
 
@@ -138,7 +101,7 @@ async function requestResponse(path: string, opts: RequestOptions = {}): Promise
         throw new ApiError(0, "Unable to reach the server. Please check your connection and try again.");
     }
 
-    if (res.status === 401) throw expiredSession(isCurrentSession);
+    if (res.status === 401) throw expiredSession(requestSession?.id);
 
     if (res.status === 403) {
         throw new ApiError(403, "You do not have permission to perform this action.");

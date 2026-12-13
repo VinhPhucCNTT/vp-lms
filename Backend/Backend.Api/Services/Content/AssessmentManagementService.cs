@@ -76,7 +76,7 @@ public sealed class AssessmentManagementService(
         // Read the stored timestamp at PostgreSQL precision before issuing its revision.
         await db.Entry(activity).ReloadAsync(ct);
         await transaction.CommitAsync(ct);
-        return Result.Success(ToManaged(activity, assessment));
+        return Result.Success(ToManaged(activity, assessment, sqids));
     }
 
     public async Task<Result<ManagedAssessmentResponse?>> RecoverAsync(long moduleId, Guid operationId, CancellationToken ct)
@@ -105,7 +105,7 @@ public sealed class AssessmentManagementService(
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         await AssessmentSettingsLock.AcquireAsync(db, activityId, shared: false, ct);
-        var target = OwnedAssessment(db, activityId);
+        var target = OwnedAssessment(db, activityId, currentUser.UserId);
         var activity = await target.Include(a => a.Assessment).SingleOrDefaultAsync(ct);
         if (activity?.Assessment is not { } assessment)
             return Result.Failure<ManagedAssessmentResponse>(ResultError.NotFound);
@@ -120,15 +120,10 @@ public sealed class AssessmentManagementService(
         if (validated.Value is not { } input)
             return Result.Failure<ManagedAssessmentResponse>(validated.Error!);
 
-        // This route is the sole mapped writer of assessment activity titles and settings.
         // Advance the activity timestamp even for subtype-only and no-op saves. Bypass EF's wall-clock
         // audit stamping on this row so rapid writes, a clock reversal, or a return to old values can't reuse a revision.
-        var now = DateTime.UtcNow.Ticks;
-        var minimum = activity.UpdatedAt.Ticks + TimeSpan.TicksPerMicrosecond;
-        var ticks = Math.Max(now - now % TimeSpan.TicksPerMicrosecond, minimum);
-        if (ticks >= DateTime.MaxValue.Ticks)
+        if (NextRevisionTime(activity.UpdatedAt) is not { } revisedAt)
             return Result.Failure<ManagedAssessmentResponse>("assessment.settings_revision_exhausted", "The settings revision cannot be advanced.");
-        var revisedAt = new DateTime(ticks, DateTimeKind.Utc);
         var changed = await target.Where(a => a.UpdatedAt == activity.UpdatedAt).ExecuteUpdateAsync(setters => setters
             .SetProperty(a => a.Title, input.Title)
             .SetProperty(a => a.UpdatedAt, revisedAt), ct);
@@ -147,15 +142,25 @@ public sealed class AssessmentManagementService(
     private static Result<ManagedAssessmentResponse> StaleSettings() => Result.Failure<ManagedAssessmentResponse>(
         "assessment.settings_stale", "The saved assessment settings changed. Check them before saving again.");
 
-    private static string RevisionOf(CourseActivity activity) => activity.UpdatedAt.Ticks.ToString("x16", CultureInfo.InvariantCulture);
+    internal static DateTime? NextRevisionTime(DateTime updatedAt)
+    {
+        var now = DateTime.UtcNow.Ticks;
+        var minimum = updatedAt.Ticks + TimeSpan.TicksPerMicrosecond;
+        var ticks = Math.Max(now - now % TimeSpan.TicksPerMicrosecond, minimum);
+        return ticks < DateTime.MaxValue.Ticks ? new DateTime(ticks, DateTimeKind.Utc) : null;
+    }
+
+    internal static string RevisionOf(CourseActivity activity) => RevisionOf(activity.UpdatedAt);
+
+    internal static string RevisionOf(DateTime timestamp) => timestamp.Ticks.ToString("x16", CultureInfo.InvariantCulture);
 
     private IQueryable<CourseModule> OwnedModule(AppDbContext db, long moduleId) => db.CourseModules
         .Where(m => m.Id == moduleId && !m.IsDeleted && !m.Course.IsDeleted && m.Course.InstructorId == currentUser.UserId);
 
-    private IQueryable<CourseActivity> OwnedAssessment(AppDbContext db, long activityId) =>
+    internal static IQueryable<CourseActivity> OwnedAssessment(AppDbContext db, long activityId, long ownerId) =>
         ActivityService.WithValidAssessmentAssociations(db.CourseActivities.Where(a => a.Id == activityId &&
             a.Type == ActivityType.Assessment && !a.IsDeleted && !a.Module.IsDeleted && !a.Module.Course.IsDeleted &&
-            a.Module.Course.InstructorId == currentUser.UserId));
+            a.Module.Course.InstructorId == ownerId));
 
     private static Task<CourseActivity?> FindReservationAsync(AppDbContext db, long moduleId, Guid operationId,
         CancellationToken ct) => db.CourseActivities.IgnoreQueryFilters().AsNoTracking()
@@ -163,8 +168,8 @@ public sealed class AssessmentManagementService(
 
     private async Task<ManagedAssessmentResponse?> ReadAsync(AppDbContext db, long activityId, CancellationToken ct)
     {
-        var row = await OwnedAssessment(db, activityId).AsNoTracking().Include(a => a.Assessment).SingleOrDefaultAsync(ct);
-        return row?.Assessment is { } assessment ? ToManaged(row, assessment) : null;
+        var row = await OwnedAssessment(db, activityId, currentUser.UserId).AsNoTracking().Include(a => a.Assessment).SingleOrDefaultAsync(ct);
+        return row?.Assessment is { } assessment ? ToManaged(row, assessment, sqids) : null;
     }
 
     private static void ApplySettings(Assessment assessment, AssessmentSettings input)
@@ -177,7 +182,7 @@ public sealed class AssessmentManagementService(
         assessment.ShowResults = input.ShowResults;
     }
 
-    private ManagedAssessmentResponse ToManaged(CourseActivity activity, Assessment assessment) =>
+    internal static ManagedAssessmentResponse ToManaged(CourseActivity activity, Assessment assessment, SqidsEncoder<long> sqids) =>
         new(sqids.Encode(activity.Id), sqids.Encode(activity.ModuleId), activity.Title, assessment.Description, activity.OrderIndex,
             activity.IsPublished, activity.CreationOperationId, assessment.TimeLimitMinutes, assessment.MaxAttempts,
             assessment.AvailableFrom, assessment.AvailableUntil, assessment.ShowResults, AssessmentPassword.IsConfigured(assessment),

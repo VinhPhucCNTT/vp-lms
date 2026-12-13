@@ -1,5 +1,8 @@
+using Backend.Api.Core.Types;
+using Backend.Api.Services.Assessments;
 using Backend.Api.Services.Development;
 using Backend.Persistence.Data;
+using Backend.Persistence.Entities.Assessments;
 using Backend.Persistence.Entities.Courses;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -85,6 +88,8 @@ public sealed class LessonMigrationTests
                     new { a.Id, a.ModuleId, a.Title, a.Type, a.OrderIndex, a.IsPublished, a.IsDeleted }).ToListAsync());
                 if (upgrade)
                     await AssertLegacyRowsAsync(db);
+                else
+                    await AssertWelcomeQuizPreservedAsync(db, services);
             }
             finally
             {
@@ -96,6 +101,49 @@ public sealed class LessonMigrationTests
             await using var drop = new NpgsqlCommand($"DROP SCHEMA {schema} CASCADE", connection);
             await drop.ExecuteNonQueryAsync();
         }
+    }
+
+    private static async Task AssertWelcomeQuizPreservedAsync(AppDbContext db, IServiceProvider services)
+    {
+        var quiz = await db.Assessments.SingleAsync(a => a.Activity.Title == "Welcome Quiz");
+        var question = await db.AssessmentQuestions.SingleAsync(q => q.AssessmentId == quiz.Id);
+        var plan = QuestionSelectionService.Validate(quiz.Id, [question], []).Value!;
+        Assert.Equal(1, plan.QuestionCount);
+        Assert.NotNull(ParticipationQuestion.Read(question.QuestionType, question.QuestionData));
+
+        question.Text = "Fixture prompt intentionally edited";
+        await db.SaveChangesAsync();
+        await DevelopmentDataSeeder.SeedAsync(services);
+        await db.Entry(question).ReloadAsync();
+        Assert.Equal("Fixture prompt intentionally edited", question.Text);
+
+        var student = await db.Users.SingleAsync(user => user.Email == DevelopmentDataSeeder.StudentEmail);
+        var attempt = new AssessmentAttempt
+        {
+            AssessmentId = quiz.Id, StudentId = student.Id, AttemptNumber = 1, Status = AssessmentAttemptStatus.InProgress,
+            Questions = [new AttemptQuestion { AssessmentQuestionId = question.Id, Points = question.Points, OrderIndex = question.OrderIndex }]
+        };
+        db.AssessmentAttempts.Add(attempt);
+        await db.SaveChangesAsync();
+        await DevelopmentDataSeeder.SeedAsync(services);
+        var frozen = await db.AssessmentQuestions.AsNoTracking().SingleAsync(q => q.AssessmentId == quiz.Id);
+        Assert.Equal(question.Id, frozen.Id);
+        Assert.Equal(question.Text, frozen.Text);
+        Assert.Equal(question.QuestionData.RootElement.GetRawText(), frozen.QuestionData.RootElement.GetRawText());
+        Assert.Equal(question.UpdatedAt, frozen.UpdatedAt);
+
+        // Model a retained row left by an earlier version, even though the authoring API now rejects this edit.
+        question.IsDeleted = true;
+        question.DeletedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        await DevelopmentDataSeeder.SeedAsync(services);
+        Assert.Empty(await db.AssessmentQuestions.Where(q => q.AssessmentId == quiz.Id).ToListAsync());
+        var retained = await db.AssessmentQuestions.IgnoreQueryFilters().AsNoTracking().SingleAsync(q => q.AssessmentId == quiz.Id);
+        Assert.Equal(question.Id, retained.Id);
+        Assert.Equal(question.Text, retained.Text);
+        Assert.True(retained.IsDeleted);
+        Assert.Equal(attempt.Id, await db.AssessmentAttempts.Where(a => a.AssessmentId == quiz.Id).Select(a => a.Id).SingleAsync());
+        Assert.Equal(question.Id, await db.AttemptQuestions.Where(q => q.AttemptId == attempt.Id).Select(q => q.AssessmentQuestionId).SingleAsync());
     }
 
     private static string FindApiSource()

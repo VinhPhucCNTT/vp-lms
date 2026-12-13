@@ -21,18 +21,18 @@ export const assessmentEditSchema = settingsSchema.partial().strict();
 export type AssessmentCreation = z.infer<typeof assessmentCreationSchema>;
 export type AssessmentEdit = z.infer<typeof assessmentEditSchema>;
 
-const managedSchema = z.object({
+export const managedAssessmentSchema = z.object({
   id: z.string().min(1), moduleId: z.string().min(1), title: z.string(), description: z.string(), orderIndex: z.number().int(),
   isPublished: z.boolean(), creationOperationId: z.string().uuid().nullable(), passwordRequired: z.boolean(),
   timeLimitMinutes: z.union([z.number(), z.enum(["NaN", "Infinity", "-Infinity"])]),
   maxAttempts: z.number().int(), availableFrom: timestamp, availableUntil: timestamp, showResults: z.boolean(),
   revision: z.string().regex(/^[\da-f]{16}$/),
 });
-const recoverySchema = z.object({ assessment: managedSchema.nullable() });
-export type ManagedAssessment = z.infer<typeof managedSchema>;
+const recoverySchema = z.object({ assessment: managedAssessmentSchema.nullable() });
+export type ManagedAssessment = z.infer<typeof managedAssessmentSchema>;
 
 function managed(value: unknown, expected: { moduleId?: string; activityId?: string; operationId?: string }) {
-  const saved = managedSchema.parse(value);
+  const saved = managedAssessmentSchema.parse(value);
   if ((expected.moduleId !== undefined && saved.moduleId !== expected.moduleId) ||
       (expected.activityId !== undefined && saved.id !== expected.activityId) ||
       (expected.operationId !== undefined && saved.creationOperationId !== expected.operationId.toLowerCase())) {
@@ -76,8 +76,9 @@ export const assessmentManagementApi = {
   async detail(activityId: string, signal?: AbortSignal) {
     return managed(await api.get<unknown>(assessmentPath(activityId), { signal }), { activityId });
   },
-  async edit(activityId: string, request: AssessmentEdit, expectedRevision: string) {
-    const saved = managed(await api.put<unknown>(assessmentPath(activityId), { ...request, expectedRevision }, mutationOptions), { activityId });
+  async edit(activityId: string, request: AssessmentEdit, expectedRevision: string, expectedSessionId: string) {
+    const saved = managed(await api.put<unknown>(assessmentPath(activityId), { ...request, expectedRevision },
+      { ...mutationOptions, expectedSessionId }), { activityId });
     if (!matchesAssessmentEdit(saved, request)) throw new Error("Unexpected saved assessment settings.");
     return saved;
   },

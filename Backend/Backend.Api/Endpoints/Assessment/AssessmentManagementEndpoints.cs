@@ -30,7 +30,7 @@ public static class AssessmentManagementEndpoints
         if (sqids.Decode(moduleId) is not [> 0 and var id])
             return TypedResults.BadRequest();
 
-        var (input, error) = await ReadBodyAsync<AssessmentCreateRequest>(request, ct);
+        var (input, error) = await ReadBodyAsync<AssessmentCreateRequest>(request, LessonText.MaxRequestBytes, InvalidJson, Json, ct);
         if (input is null)
             return error!;
         if (input.CreationOperationId is not { } operation || operation == Guid.Empty)
@@ -69,17 +69,17 @@ public static class AssessmentManagementEndpoints
     {
         if (sqids.Decode(activityId) is not [> 0 and var id])
             return TypedResults.BadRequest();
-        var (input, error) = await ReadBodyAsync<AssessmentSettingsUpdateRequest>(request, ct);
+        var (input, error) = await ReadBodyAsync<AssessmentSettingsUpdateRequest>(request, LessonText.MaxRequestBytes, InvalidJson, Json, ct);
         return input is null ? error! : Managed(await service.UpdateAsync(id, input, ct));
     }
 
-    private static async Task<(T? Input, IResult? Error)> ReadBodyAsync<T>(HttpRequest request, CancellationToken ct) where T : class
+    internal static async Task<(T? Input, IResult? Error)> ReadBodyAsync<T>(HttpRequest request, int limit,
+        Error invalidJson, JsonSerializerOptions json, CancellationToken ct) where T : class
     {
-        const int limit = LessonText.MaxRequestBytes;
         if (request.ContentLength > limit)
             return (null, TypedResults.StatusCode(StatusCodes.Status413PayloadTooLarge));
         if (!request.HasJsonContentType())
-            return (null, TypedResults.BadRequest(InvalidJson));
+            return (null, TypedResults.BadRequest(invalidJson));
 
         // Bound streamed requests as well as requests that declare Content-Length.
         var buffer = ArrayPool<byte>.Shared.Rent(limit + 1);
@@ -88,12 +88,12 @@ public static class AssessmentManagementEndpoints
             var length = await request.Body.ReadAtLeastAsync(buffer.AsMemory(0, limit + 1), limit + 1, false, ct);
             if (length > limit)
                 return (null, TypedResults.StatusCode(StatusCodes.Status413PayloadTooLarge));
-            var input = JsonSerializer.Deserialize<T>(buffer.AsSpan(0, length), Json);
-            return input is null ? (null, TypedResults.BadRequest(InvalidJson)) : (input, null);
+            var input = JsonSerializer.Deserialize<T>(buffer.AsSpan(0, length), json);
+            return input is null ? (null, TypedResults.BadRequest(invalidJson)) : (input, null);
         }
         catch (JsonException)
         {
-            return (null, TypedResults.BadRequest(InvalidJson));
+            return (null, TypedResults.BadRequest(invalidJson));
         }
         catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
         {

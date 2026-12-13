@@ -227,39 +227,29 @@ public static class DevelopmentDataSeeder
 
     private static async Task EnsureWelcomeQuizAsync(AppDbContext db, CourseActivity assessmentActivity)
     {
-        var assessment = await db.Assessments
-            .IgnoreQueryFilters()
-            .SingleOrDefaultAsync(x => x.ActivityId == assessmentActivity.Id);
+        if (assessmentActivity.IsDeleted || await db.Assessments.IgnoreQueryFilters()
+            .AnyAsync(x => x.ActivityId == assessmentActivity.Id))
+            return;
 
-        if (assessment is null)
+        db.Assessments.Add(new Assessment
         {
-            assessment = new Assessment
-            {
-                ActivityId = assessmentActivity.Id,
-                Description = "A short development assessment used to verify the assessment start flow.",
-                TimeLimitMinutes = 10,
-                MaxAttempts = 1,
-                ShowResults = true
-            };
-            db.Assessments.Add(assessment);
-            await db.SaveChangesAsync();
-        }
-
-        var questionExists = await db.AssessmentQuestions
-            .AnyAsync(x => x.AssessmentId == assessment.Id && x.OrderIndex == 0);
-
-        if (!questionExists)
-        {
-            db.AssessmentQuestions.Add(new AssessmentQuestion
-            {
-                AssessmentId = assessment.Id,
-                QuestionType = QuestionType.TrueFalse,
-                Text = "VP-LMS development assessments are backed by the shared PostgreSQL database.",
-                QuestionData = JsonDocument.Parse("{\"correctAnswer\":true}"),
-                OrderIndex = 0,
-                Points = 1
-            });
-        }
+            ActivityId = assessmentActivity.Id,
+            Description = "A short development assessment used to verify the assessment start flow.",
+            TimeLimitMinutes = 10,
+            MaxAttempts = 1,
+            ShowResults = true,
+            Questions =
+            [
+                new AssessmentQuestion
+                {
+                    QuestionType = QuestionType.TrueFalse,
+                    Text = "VP-LMS development assessments are backed by the shared PostgreSQL database.",
+                    QuestionData = JsonDocument.Parse("{\"correctAnswer\":true}"),
+                    OrderIndex = 0,
+                    Points = 1
+                }
+            ]
+        });
     }
 
     private static async Task EnsureCodingProblemFixtureAsync(AppDbContext db, long moduleId)

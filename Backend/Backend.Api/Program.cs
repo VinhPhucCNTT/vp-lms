@@ -259,6 +259,7 @@ app.AddAssignmentManagementEndpoints();
 app.AddFileEndpoints();
 app.AddAssessmentEndpoints();
 app.AddAssessmentManagementEndpoints();
+app.AddAssessmentQuestionManagementEndpoints();
 app.AddUserEndpoints();
 app.AddCodingProblemEndpoints();
 app.AddJudgeSubmissionEndpoints();
