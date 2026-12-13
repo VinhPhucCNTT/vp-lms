@@ -288,8 +288,10 @@ public static class AssessmentEndpoints
             string activityId,
             SqidsEncoder<long> sqidsEncoder,
             IAssessmentService assessmentService,
+            HttpContext context,
             CancellationToken ct)
     {
+        context.Response.Headers.CacheControl = "private, no-store";
         var decoded = sqidsEncoder.Decode(activityId);
         if (decoded.Count != 1)
             return TypedResults.BadRequest();

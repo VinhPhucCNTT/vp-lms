@@ -90,6 +90,7 @@ public sealed class LessonMigrationTests
                     await AssertLegacyRowsAsync(db);
                 else
                     await AssertWelcomeQuizPreservedAsync(db, services);
+                await AssertProgrammingAssessmentsPreservedAsync(db, services, removePassword: upgrade);
             }
             finally
             {
@@ -101,6 +102,57 @@ public sealed class LessonMigrationTests
             await using var drop = new NpgsqlCommand($"DROP SCHEMA {schema} CASCADE", connection);
             await drop.ExecuteNonQueryAsync();
         }
+    }
+
+    private static async Task AssertProgrammingAssessmentsPreservedAsync(AppDbContext db, IServiceProvider services, bool removePassword)
+    {
+        const string originalTitle = "Password-Protected Programming Check";
+        var module = await db.CourseModules.SingleAsync(m => m.Title == "Getting Started with Programming");
+        var fixtures = db.Assessments.Where(a => a.Activity.ModuleId == module.Id);
+        var originalIds = await fixtures.OrderBy(a => a.Id).Select(a => a.Id).ToArrayAsync();
+        Assert.Equal(8, originalIds.Length);
+        Assert.Equal(8, await db.CourseActivities.CountAsync(a => a.ModuleId == module.Id && a.Type == ActivityType.Assessment));
+        var assessment = await fixtures.Include(a => a.Activity).Include(a => a.Questions).SingleAsync(a => a.Activity.Title == originalTitle);
+        Assert.NotNull(assessment.AccessPasswordHash);
+        var student = await db.Users.SingleAsync(u => u.Email == DevelopmentDataSeeder.StudentEmail);
+        var firstQuestion = assessment.Questions.OrderBy(q => q.OrderIndex).First();
+        var attempt = new AssessmentAttempt
+        {
+            AssessmentId = assessment.Id, StudentId = student.Id, AttemptNumber = 1, Status = AssessmentAttemptStatus.InProgress,
+            Questions = [new AttemptQuestion { AssessmentQuestionId = firstQuestion.Id, Points = firstQuestion.Points, OrderIndex = firstQuestion.OrderIndex }]
+        };
+        assessment.Activity.Title = "Renamed fixture";
+        assessment.Activity.IsPublished = false;
+        assessment.TimeLimitMinutes = 25;
+        assessment.MaxAttempts = 7;
+        assessment.ShowResults = false;
+        assessment.AccessPasswordHash = removePassword ? null : AssessmentPassword.Hash("disposable replacement fixture");
+        firstQuestion.Text = "Edited fixture prompt";
+        db.AssessmentAttempts.Add(attempt);
+        await db.SaveChangesAsync();
+        var expected = await fixtures.AsNoTracking().Where(a => a.Id == assessment.Id).Select(a => new
+        {
+            a.ActivityId, a.Activity.Title, a.Activity.UpdatedAt, a.Activity.IsPublished,
+            a.TimeLimitMinutes, a.MaxAttempts, a.ShowResults, a.AccessPasswordHash, a.AvailableUntil
+        }).SingleAsync();
+        var questions = await db.AssessmentQuestions.AsNoTracking().Where(q => q.AssessmentId == assessment.Id)
+            .OrderBy(q => q.OrderIndex).ToListAsync();
+
+        await DevelopmentDataSeeder.SeedAsync(services);
+        Assert.Equal(originalIds, await fixtures.OrderBy(a => a.Id).Select(a => a.Id).ToArrayAsync());
+        Assert.False(await db.CourseActivities.AnyAsync(a => a.ModuleId == module.Id && a.Title == originalTitle));
+        Assert.Equal(expected, await fixtures.AsNoTracking().Where(a => a.Id == assessment.Id).Select(a => new
+        {
+            a.ActivityId, a.Activity.Title, a.Activity.UpdatedAt, a.Activity.IsPublished,
+            a.TimeLimitMinutes, a.MaxAttempts, a.ShowResults, a.AccessPasswordHash, a.AvailableUntil
+        }).SingleAsync());
+        var retained = await db.AssessmentQuestions.AsNoTracking().Where(q => q.AssessmentId == assessment.Id)
+            .OrderBy(q => q.OrderIndex).ToListAsync();
+        Assert.Equal(questions.Select(q => (q.Id, q.Text, q.Points, q.UpdatedAt, q.QuestionData.RootElement.GetRawText())),
+            retained.Select(q => (q.Id, q.Text, q.Points, q.UpdatedAt, q.QuestionData.RootElement.GetRawText())));
+        var captured = await db.AttemptQuestions.SingleAsync(q => q.AttemptId == attempt.Id);
+        Assert.Equal(firstQuestion.Id, captured.AssessmentQuestionId);
+        Assert.Equal(firstQuestion.Points, captured.Points);
     }
 
     private static async Task AssertWelcomeQuizPreservedAsync(AppDbContext db, IServiceProvider services)

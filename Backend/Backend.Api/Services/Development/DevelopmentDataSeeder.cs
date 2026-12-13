@@ -796,6 +796,12 @@ public static class DevelopmentDataSeeder
             if (module?.IsDeleted == true)
                 continue;
 
+            // Assessment fixture titles can be edited. Provision their activities and subtypes with
+            // the new module in one transaction, and leave existing modules' assessment sets alone.
+            var provisionAssessments = i == 0 && module is null;
+            await using var assessmentProvisioning = provisionAssessments && db.Database.CurrentTransaction is null
+                ? await db.Database.BeginTransactionAsync()
+                : null;
             if (module is null)
             {
                 var activeModules = db.CourseModules.Where(m => m.CourseId == course.Id);
@@ -832,6 +838,8 @@ public static class DevelopmentDataSeeder
             {
                 var activityData = activities[j];
 
+                if (activityData.Type == ActivityType.Assessment && !provisionAssessments)
+                    continue;
                 if (existingActivities.Any(a => a.Title == activityData.Title))
                     continue;
 
@@ -851,9 +859,13 @@ public static class DevelopmentDataSeeder
 
             await db.SaveChangesAsync();
             if (i == 0)
-            {
                 await EnsureProgrammingFixturesAsync(db, existingActivities, now);
+            if (provisionAssessments)
+            {
                 await EnsureAssessmentFixturesAsync(db, existingActivities, now);
+                await db.SaveChangesAsync();
+                if (assessmentProvisioning is not null)
+                    await assessmentProvisioning.CommitAsync();
             }
         }
         await db.SaveChangesAsync();

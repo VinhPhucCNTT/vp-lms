@@ -11,6 +11,8 @@ namespace Backend.Api.Endpoints.Assessment;
 public static class AssessmentManagementEndpoints
 {
     private static readonly Error InvalidJson = new("assessment.invalid_request", "Supply a valid assessment settings request.");
+    private static readonly Error InvalidPublicationJson = new("assessment.invalid_publication_request",
+        "Supply a desired publication state and the current assessment revision.");
     private static readonly JsonSerializerOptions Json = new(JsonSerializerOptions.Web) { AllowDuplicateProperties = false };
 
     public static void AddAssessmentManagementEndpoints(this IEndpointRouteBuilder routes)
@@ -22,6 +24,7 @@ public static class AssessmentManagementEndpoints
         var assessments = routes.MapGroup("/api/assessment/instructor/{activityId}").RequireAuthorization("IsInstructor");
         assessments.MapGet("", Get);
         assessments.MapPut("", Edit).WithAssessmentMutation();
+        assessments.MapPost("set-publish", SetPublication).WithAssessmentMutation();
     }
 
     private static async Task<IResult> Create(string moduleId, HttpRequest request, SqidsEncoder<long> sqids,
@@ -73,6 +76,20 @@ public static class AssessmentManagementEndpoints
         return input is null ? error! : Managed(await service.UpdateAsync(id, input, ct));
     }
 
+    private static async Task<IResult> SetPublication(string activityId, HttpRequest request, SqidsEncoder<long> sqids,
+        IAssessmentManagementService service, CancellationToken ct)
+    {
+        if (sqids.Decode(activityId) is not [> 0 and var id])
+            return TypedResults.BadRequest();
+        var (input, error) = await ReadBodyAsync<AssessmentPublicationRequest>(
+            request, LessonText.MaxRequestBytes, InvalidPublicationJson, Json, ct);
+        if (input is null)
+            return error!;
+        if (input.IsPublished is not { } published)
+            return TypedResults.BadRequest(InvalidPublicationJson);
+        return Managed(await service.SetPublicationAsync(id, published, input.ExpectedRevision, ct));
+    }
+
     internal static async Task<(T? Input, IResult? Error)> ReadBodyAsync<T>(HttpRequest request, int limit,
         Error invalidJson, JsonSerializerOptions json, CancellationToken ct) where T : class
     {
@@ -108,9 +125,11 @@ public static class AssessmentManagementEndpoints
     private static IResult Failure(Error error) => error.Code switch
     {
         "notfound" => TypedResults.NotFound(),
-        "assessment.settings_stale" => TypedResults.Json(error, statusCode: StatusCodes.Status412PreconditionFailed),
-        "assessment.settings_revision_required" => TypedResults.Json(error, statusCode: StatusCodes.Status428PreconditionRequired),
-        "assessment.settings_revision_exhausted" => TypedResults.Conflict(error),
+        "assessment.settings_stale" or "assessment.publication_stale"
+            => TypedResults.Json(error, statusCode: StatusCodes.Status412PreconditionFailed),
+        "assessment.settings_revision_required" or "assessment.publication_revision_required"
+            => TypedResults.Json(error, statusCode: StatusCodes.Status428PreconditionRequired),
+        "assessment.settings_revision_exhausted" or "assessment.publication_revision_exhausted" => TypedResults.Conflict(error),
         "assessment.creation_operation_reserved" or "assessment.creation_operation_conflict" or "assessment.order_exhausted"
             => TypedResults.Conflict(error),
         _ => TypedResults.BadRequest(error)

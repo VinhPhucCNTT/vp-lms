@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -86,9 +86,10 @@ function EditRecovery({ saved, change, onReview }: {
   </div>;
 }
 
-export function AssessmentQuestionsPanel({ snapshot, pending, disabled, busy, notice, error, onWrite, onDismiss, onRefresh }: {
+export function AssessmentQuestionsPanel({ snapshot, pending, disabled, busy, notice, error, onWrite, onDismiss, onRefresh, onDraftOpenChange }: {
   snapshot: QuestionSnapshot; pending: PendingQuestionChange; disabled: boolean; busy: boolean; notice: string; error: string;
   onWrite: (change: QuestionChange, retry?: boolean) => Promise<boolean>; onDismiss: () => void; onRefresh: () => void;
+  onDraftOpenChange: (open: boolean) => void;
 }) {
   const { questions, groups, settings, readOnlyReasons } = snapshot;
   const [form, setForm] = useState<Form | null>(null);
@@ -97,6 +98,8 @@ export function AssessmentQuestionsPanel({ snapshot, pending, disabled, busy, no
   const canChange = !disabled && !busy && readOnlyReasons.length === 0;
   const canStart = canChange && pending === null;
   const rowControls = canStart && !form;
+
+  useLayoutEffect(() => { onDraftOpenChange(form !== null); }, [form, onDraftOpenChange]);
 
   function openForm(initial?: QuestionInput, target?: Form["target"]) {
     setFormKey(value => value + 1);

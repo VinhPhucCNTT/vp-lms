@@ -102,6 +102,7 @@ function AnswerInput({
   disabled?: boolean;
   showCorrect?: boolean;
 }) {
+  const inputId = React.useId();
   switch (question.type) {
     case "multiple-choice":
       return (
@@ -111,8 +112,9 @@ function AnswerInput({
           disabled={disabled}
           className="space-y-2"
         >
-          {question.options?.map((opt) => (
-            <div
+          {question.options?.map((opt, index) => {
+            const optionInputId = `${inputId}-option-${index}`;
+            return <div
               key={opt.id}
               className={cn(
                 "flex items-center gap-3 rounded-lg border p-3 transition-colors",
@@ -121,23 +123,24 @@ function AnswerInput({
                 showCorrect && value === opt.id && !opt.isCorrect && "border-destructive bg-destructive/5"
               )}
             >
-              <RadioGroupItem value={opt.id} id={opt.id} />
-              <Label htmlFor={opt.id} className="flex-1 cursor-pointer text-sm font-normal">
+              <RadioGroupItem value={opt.id} id={optionInputId} />
+              <Label htmlFor={optionInputId} className="flex-1 cursor-pointer text-sm font-normal">
                 {opt.text}
               </Label>
               {showCorrect && opt.isCorrect && (
                 <Badge variant="success" className="text-xs">Correct</Badge>
               )}
-            </div>
-          ))}
+            </div>;
+          })}
         </RadioGroup>
       );
 
     case "multiple-select":
       return (
         <div className="space-y-2">
-          {question.options?.map((opt) => {
+          {question.options?.map((opt, index) => {
             const selected = Array.isArray(value) && value.includes(opt.id);
+            const optionInputId = `${inputId}-option-${index}`;
             return (
               <div
                 key={opt.id}
@@ -156,9 +159,9 @@ function AnswerInput({
                     else onChange(current.filter((v) => v !== opt.id));
                   }}
                   disabled={disabled}
-                  id={opt.id}
+                  id={optionInputId}
                 />
-                <Label htmlFor={opt.id} className="flex-1 cursor-pointer text-sm font-normal">
+                <Label htmlFor={optionInputId} className="flex-1 cursor-pointer text-sm font-normal">
                   {opt.text}
                 </Label>
                 {showCorrect && opt.isCorrect && (
@@ -184,8 +187,8 @@ function AnswerInput({
               value === "true" && "border-primary bg-primary/5"
             )}
           >
-            <RadioGroupItem value="true" id={`${question.id}-true`} />
-            <Label htmlFor={`${question.id}-true`} className="cursor-pointer">True</Label>
+            <RadioGroupItem value="true" id={`${inputId}-true`} />
+            <Label htmlFor={`${inputId}-true`} className="cursor-pointer">True</Label>
           </div>
           <div
             className={cn(
@@ -193,8 +196,8 @@ function AnswerInput({
               value === "false" && "border-primary bg-primary/5"
             )}
           >
-            <RadioGroupItem value="false" id={`${question.id}-false`} />
-            <Label htmlFor={`${question.id}-false`} className="cursor-pointer">False</Label>
+            <RadioGroupItem value="false" id={`${inputId}-false`} />
+            <Label htmlFor={`${inputId}-false`} className="cursor-pointer">False</Label>
           </div>
         </RadioGroup>
       );

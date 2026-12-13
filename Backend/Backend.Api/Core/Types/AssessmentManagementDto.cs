@@ -28,6 +28,9 @@ public sealed class AssessmentSettingsUpdateRequest : AssessmentSettingsRequest
     public string? ExpectedRevision { get; init; }
 }
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record AssessmentPublicationRequest(bool? IsPublished, string? ExpectedRevision);
+
 public sealed record ManagedAssessmentResponse(string Id, string ModuleId, string Title, string Description,
     int OrderIndex, bool IsPublished, Guid? CreationOperationId,
     [property: JsonNumberHandling(JsonNumberHandling.AllowNamedFloatingPointLiterals)] double TimeLimitMinutes, int MaxAttempts,

@@ -54,11 +54,17 @@ public sealed class QuestionSelectionService : IQuestionSelectionService
 
     public async Task<Result<QuestionSelectionPlan>> GetPlanAsync(AppDbContext db, long assessmentId, CancellationToken ct)
     {
-        var questions = await db.AssessmentQuestions.AsNoTracking().Where(q => q.AssessmentId == assessmentId).ToListAsync(ct);
-        var groups = await db.AssessmentQuestionGroups.IgnoreQueryFilters().AsNoTracking()
-            .Where(g => g.AssessmentId == assessmentId).ToListAsync(ct);
+        var questions = await LiveQuestions(db, assessmentId).AsNoTracking().ToListAsync(ct);
+        var groups = await ReadGroupsAsync(db, assessmentId, ct);
         return Validate(assessmentId, questions, groups);
     }
+
+    internal static IQueryable<AssessmentQuestion> LiveQuestions(AppDbContext db, long assessmentId) =>
+        db.AssessmentQuestions.Where(q => q.AssessmentId == assessmentId).OrderBy(q => q.OrderIndex).ThenBy(q => q.Id);
+
+    internal static Task<List<AssessmentQuestionGroup>> ReadGroupsAsync(AppDbContext db, long assessmentId, CancellationToken ct) =>
+        db.AssessmentQuestionGroups.IgnoreQueryFilters().AsNoTracking().Where(group => group.AssessmentId == assessmentId)
+            .OrderBy(group => group.OrderIndex).ThenBy(group => group.Id).ToListAsync(ct);
 
     public static Result<QuestionSelectionPlan> Validate(long assessmentId, IReadOnlyList<AssessmentQuestion> sourceQuestions,
         IReadOnlyList<AssessmentQuestionGroup> sourceGroups)

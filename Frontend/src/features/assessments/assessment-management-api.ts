@@ -29,6 +29,7 @@ export const managedAssessmentSchema = z.object({
   revision: z.string().regex(/^[\da-f]{16}$/),
 });
 const recoverySchema = z.object({ assessment: managedAssessmentSchema.nullable() });
+const passwordStatusSchema = z.object({ passwordRequired: z.boolean() });
 export type ManagedAssessment = z.infer<typeof managedAssessmentSchema>;
 
 function managed(value: unknown, expected: { moduleId?: string; activityId?: string; operationId?: string }) {
@@ -61,6 +62,7 @@ export function definiteAssessmentRejection(error: unknown): error is ApiError {
 
 const modulePath = (id: string) => `/api/module/instructor/${encodeURIComponent(id)}`;
 const assessmentPath = (id: string) => `/api/assessment/instructor/${encodeURIComponent(id)}`;
+const passwordPath = (id: string) => `/api/assessments/${encodeURIComponent(id)}/password`;
 const mutationOptions = { expireSessionOnAntiforgery401: true };
 
 export const assessmentManagementApi = {
@@ -81,5 +83,21 @@ export const assessmentManagementApi = {
       { ...mutationOptions, expectedSessionId }), { activityId });
     if (!matchesAssessmentEdit(saved, request)) throw new Error("Unexpected saved assessment settings.");
     return saved;
+  },
+  async publish(activityId: string, isPublished: boolean, expectedRevision: string, expectedSessionId: string) {
+    const saved = managed(await api.post<unknown>(`${assessmentPath(activityId)}/set-publish`,
+      { isPublished, expectedRevision }, { ...mutationOptions, expectedSessionId }), { activityId });
+    if (saved.isPublished !== isPublished || saved.revision < expectedRevision)
+      throw new Error("Unexpected assessment publication response.");
+    return saved;
+  },
+  async passwordStatus(activityId: string, expectedSessionId: string, signal?: AbortSignal) {
+    return passwordStatusSchema.parse(await api.get<unknown>(passwordPath(activityId), { expectedSessionId, signal }));
+  },
+  async setPassword(activityId: string, password: string, expectedSessionId: string) {
+    const status = passwordStatusSchema.parse(await api.post<unknown>(passwordPath(activityId), password,
+      { ...mutationOptions, expectedSessionId }));
+    if (status.passwordRequired !== (password.length > 0)) throw new Error("Unexpected assessment password status.");
+    return status;
   },
 };

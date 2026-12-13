@@ -2,6 +2,12 @@ import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, t
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { ApiError, getBaseUrl } from "@/lib/api-client";
 import { getApiSession, subscribeApiSession } from "@/lib/api-session";
 import { ErrorState, LoadingState } from "@/shared/components/api-states";
@@ -22,6 +28,8 @@ const pendingEdits = new Map<string, AssessmentEdit | null>();
 const assessmentWrites = new Map<string, Promise<unknown>>();
 const pendingQuestions = new Map<string, { change: QuestionChange; sessionId: string }>();
 const pendingMarkers = new Map<string, boolean>();
+type AccessChange = "publication" | "password";
+const accessMarkers = new Map<string, AccessChange | null>();
 
 subscribeApiSession(() => {
   const sessionId = getApiSession()?.id;
@@ -63,6 +71,26 @@ function keepQuestionPending(key: string, change: QuestionChange | null, session
   }
 }
 
+function readAccessMarker(key: string): AccessChange | null {
+  if (accessMarkers.has(key)) return accessMarkers.get(key) ?? null;
+  try {
+    const marker = sessionStorage.getItem(key);
+    return marker === "publication" || marker === "password" ? marker : null;
+  } catch {
+    return null;
+  }
+}
+
+function keepAccessMarker(key: string, change: AccessChange | null) {
+  try {
+    if (change) sessionStorage.setItem(key, change);
+    else sessionStorage.removeItem(key);
+    accessMarkers.delete(key);
+  } catch {
+    accessMarkers.set(key, change);
+  }
+}
+
 const settingsLabels: Record<keyof AssessmentDraft, string> = {
   title: "Title", description: "Description", timeLimitMinutes: "Time limit", maxAttempts: "Maximum attempts",
   availableFrom: "Opening time", availableUntil: "Closing time", showResults: "Result visibility",
@@ -101,6 +129,7 @@ function AssessmentEditor({ activityId, accountId, sessionId, apiTarget }: {
   const scope = JSON.stringify([apiTarget, accountId, activityId]);
   const key = `vp-lms.assessment-settings:${scope}`;
   const questionKey = `vp-lms.assessment-question-pending:${scope}`;
+  const accessKey = `vp-lms.assessment-access-pending:${scope}`;
   const [saved, setSaved] = useState<ManagedAssessment | null>(null);
   const [draft, setDraft] = useState<AssessmentDraft | null>(null);
   const currentSettings = useRef<{ saved: ManagedAssessment; draft: AssessmentDraft } | null>(null);
@@ -111,6 +140,13 @@ function AssessmentEditor({ activityId, accountId, sessionId, apiTarget }: {
   const [questionBusy, setQuestionBusy] = useState(false);
   const [questionError, setQuestionError] = useState("");
   const [questionNotice, setQuestionNotice] = useState("");
+  const [questionDraftOpen, setQuestionDraftOpen] = useState(false);
+  const [password, setPassword] = useState("");
+  const [accessBusy, setAccessBusy] = useState<AccessChange | null>(null);
+  const [accessPending, setAccessPending] = useState(() => readAccessMarker(accessKey));
+  const [passwordReview, setPasswordReview] = useState(false);
+  const [accessError, setAccessError] = useState("");
+  const [accessNotice, setAccessNotice] = useState("");
   const [pending, setPending] = useState(() => readPending(key));
   const [readState, setReadState] = useState<"loading" | "waiting" | "ready" | "failed" | "unavailable" | "expired">("loading");
   const [notice, setNotice] = useState("");
@@ -174,7 +210,11 @@ function AssessmentEditor({ activityId, accountId, sessionId, apiTarget }: {
       const edit = readPending(key);
       const result = await assessmentQuestionManagementApi.snapshot(activityId, request.signal);
       if (!active() || request.signal.aborted) return;
-      const settings = result.settings;
+      const access = readAccessMarker(accessKey);
+      const status = access === "password"
+        ? await assessmentManagementApi.passwordStatus(activityId, sessionId, request.signal) : null;
+      if (!active() || request.signal.aborted) return;
+      const settings = status ? { ...result.settings, ...status } : result.settings;
       const current = currentSettings.current;
       const baseline = settingsDraft(settings);
       const matches = edit !== null && matchesAssessmentEdit(settings, edit);
@@ -187,8 +227,14 @@ function AssessmentEditor({ activityId, accountId, sessionId, apiTarget }: {
       installSettings(settings, next.draft, matches ? [] : [...overlaps.values()]
         .filter(item => next.draft[item.field] !== baseline[item.field])
         .map(item => ({ field: item.field, mine: next.draft[item.field], saved: baseline[item.field] })));
-      setSnapshot(result);
+      setSnapshot({ ...result, settings });
       setQuestionChange(questionPending(questionKey));
+      if (access === "publication") {
+        keepAccessMarker(accessKey, null);
+        setAccessNotice(`The saved assessment is currently ${settings.isPublished ? "published" : "unpublished"}.`);
+      }
+      setAccessPending(readAccessMarker(accessKey));
+      setPasswordReview(access === "password");
       if (edit) {
         remember(null);
         setNotice(matches ? "The stored settings match your submitted changes." :
@@ -208,7 +254,7 @@ function AssessmentEditor({ activityId, accountId, sessionId, apiTarget }: {
         setReadState(unavailable ? "unavailable" : "failed");
       }
     }
-  }, [active, activityId, expired, installSettings, key, questionKey, remember]);
+  }, [accessKey, active, activityId, expired, installSettings, key, questionKey, remember, sessionId]);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -221,7 +267,7 @@ function AssessmentEditor({ activityId, accountId, sessionId, apiTarget }: {
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (!active() || assessmentWrites.has(key) || pending || questionPending(questionKey) !== null ||
+    if (!active() || assessmentWrites.has(key) || readAccessMarker(accessKey) || pending || questionPending(questionKey) !== null ||
         !saved || !draft || readState !== "ready" || conflicts.length > 0) return;
     setNotice("");
     setError("");
@@ -232,8 +278,13 @@ function AssessmentEditor({ activityId, accountId, sessionId, apiTarget }: {
       setError(assessmentValidationMessage(failure));
       return;
     }
-    if (Object.keys(changes).length === 0) return;
+    if (Object.keys(changes).length === 0) {
+      installSettings(saved, settingsDraft(saved), []);
+      return;
+    }
 
+    setAccessError("");
+    setAccessNotice("");
     setBusy(true);
     remember(changes);
     const write = assessmentManagementApi.edit(activityId, changes, saved.revision, sessionId);
@@ -265,12 +316,14 @@ function AssessmentEditor({ activityId, accountId, sessionId, apiTarget }: {
   }
 
   async function writeQuestion(change: QuestionChange, retry = false) {
-    if (!active() || assessmentWrites.has(key) || pending || !snapshot || readState !== "ready" ||
+    if (!active() || assessmentWrites.has(key) || readAccessMarker(accessKey) || pending || !snapshot || readState !== "ready" ||
         snapshot.readOnlyReasons.length > 0) return false;
     const previous = questionPending(questionKey);
     if (retry ? previous !== change || change.kind !== "create" || change.revision !== snapshot.settings.revision : previous !== null)
       return false;
 
+    setAccessError("");
+    setAccessNotice("");
     keepQuestionPending(questionKey, change, sessionId);
     setQuestionChange(change);
     setQuestionBusy(true);
@@ -313,6 +366,89 @@ function AssessmentEditor({ activityId, accountId, sessionId, apiTarget }: {
     setQuestionError("");
   }
 
+  const baseline = saved ? settingsDraft(saved) : null;
+  const settingsDirty = baseline !== null && draft !== null && (Object.keys(settingsLabels) as (keyof AssessmentDraft)[])
+    .some(field => draft[field] !== baseline[field]);
+  const accessBlocked = readState !== "ready" || accessBusy !== null || accessPending !== null;
+  const accessDisabled = accessBlocked || busy || questionBusy || pending !== null || questionChange !== null;
+  const publishNeedsDraftReview = settingsDirty || questionDraftOpen || conflicts.length > 0 || password.length > 0;
+  const frozenInvalid = snapshot?.publicationIssue &&
+    snapshot.readOnlyReasons.some(reason => reason === "attemptHistory" || reason === "grouped");
+
+  async function changeAccess(kind: AccessChange, request: () => Promise<unknown>, confirmedMessage: string) {
+    if (!active() || accessDisabled || assessmentWrites.has(key) || readAccessMarker(accessKey) ||
+        readPending(key) || questionPending(questionKey) !== null) return;
+    setAccessError("");
+    setAccessNotice("");
+    setPasswordReview(false);
+    if (kind === "password") setPassword("");
+    keepAccessMarker(accessKey, kind);
+    setAccessPending(kind);
+    setAccessBusy(kind);
+
+    // The registry holds only completion. Password text is used by the initiating request.
+    const write = request().then(() => {
+      if (sameSession()) keepAccessMarker(accessKey, null);
+    }, (failure: unknown) => {
+      const rejected = failure instanceof ApiError && [400, 403, 404, 409, 413, 428, 429].includes(failure.status);
+      if (rejected && sameSession()) keepAccessMarker(accessKey, null);
+      throw failure;
+    });
+    assessmentWrites.set(key, write);
+    let shouldRefresh = true;
+    try {
+      await write;
+      if (active()) setAccessNotice(confirmedMessage);
+    } catch (failure) {
+      if (!active()) return;
+      const uncertain = readAccessMarker(accessKey) !== null;
+      shouldRefresh = uncertain || kind === "publication";
+      if (kind === "password") {
+        setAccessError(uncertain ? "The password change is unconfirmed. Check the saved protection status." :
+          failure instanceof ApiError && failure.status === 429 ? "Too many password changes. Try again in a minute." :
+          "The password change was rejected. Check your access and try again.");
+      } else if (failure instanceof ApiError && failure.status === 412) {
+        setAccessError("The assessment changed before publication could be updated. Review its current state.");
+      } else {
+        setAccessError(uncertain ? "The publication change is unconfirmed. Review the saved publication state before continuing." :
+          failure instanceof ApiError ? failure.message : "The publication change was rejected.");
+      }
+    } finally {
+      assessmentWrites.delete(key);
+      if (active()) {
+        setAccessPending(readAccessMarker(accessKey));
+        setAccessBusy(null);
+      }
+    }
+    if (shouldRefresh && active()) await refresh();
+  }
+
+  function publish(isPublished: boolean) {
+    if (!saved || saved.isPublished === isPublished || (isPublished && publishNeedsDraftReview)) return;
+    void changeAccess("publication", () => assessmentManagementApi.publish(activityId, isPublished, saved.revision, sessionId),
+      isPublished ? "Assessment published." : "Assessment unpublished.");
+  }
+
+  function savePassword(event: FormEvent) {
+    event.preventDefault();
+    if (password.length === 0) {
+      setAccessError("Enter an assessment password.");
+      return;
+    }
+    void changeAccess("password", () => assessmentManagementApi.setPassword(activityId, password, sessionId),
+      "Password protection saved.");
+  }
+
+  function acknowledgePassword() {
+    if (!active() || readState !== "ready" || !passwordReview || assessmentWrites.has(key) ||
+        readAccessMarker(accessKey) !== "password") return;
+    keepAccessMarker(accessKey, null);
+    setPasswordReview(false);
+    setAccessPending(null);
+    setAccessError("");
+    setAccessNotice("");
+  }
+
   const oldTiming = saved && (typeof saved.timeLimitMinutes !== "number" || !Number.isInteger(saved.timeLimitMinutes) ||
     saved.timeLimitMinutes < 1 || saved.timeLimitMinutes > 1440);
   const oldAllowance = saved && (saved.maxAttempts < 1 || saved.maxAttempts > 100);
@@ -321,7 +457,7 @@ function AssessmentEditor({ activityId, accountId, sessionId, apiTarget }: {
     <Button asChild variant="outline"><Link to={returnPath}>{moduleId && courseId ? "Back to module activities" : "Back to courses"}</Link></Button>
     <h1 className="text-2xl font-semibold">Assessment settings</h1>
     {readState === "loading" && <LoadingState label="Loading assessment..." />}
-    {readState === "waiting" && <LoadingState label="Waiting for the previous assessment save..." />}
+    {readState === "waiting" && <LoadingState label="Waiting for the previous assessment change..." />}
     {readState === "unavailable" && <ErrorState message="This assessment is unavailable." onRetry={refresh} />}
     {readState === "failed" && <ErrorState message="Could not load the assessment." onRetry={refresh} />}
     {readState === "expired" && <ErrorState message="Your session has expired. Log out and sign in again." />}
@@ -331,6 +467,85 @@ function AssessmentEditor({ activityId, accountId, sessionId, apiTarget }: {
         <Badge variant={saved.isPublished ? "success" : "outline"}>{saved.isPublished ? "Published" : "Unpublished"}</Badge>
         <Badge variant="outline">{saved.passwordRequired ? "Password required" : "No password"}</Badge>
       </div>
+      {accessError && <p role="alert" className="text-sm text-destructive">{accessError}</p>}
+      {accessNotice && <p role="status" className="text-sm">{accessNotice}</p>}
+      {accessBusy && <p role="status" className="text-sm">
+        {accessBusy === "publication" ? "Updating publication..." : "Updating password protection..."}
+      </p>}
+      <section aria-labelledby="assessment-publication-heading" className="space-y-3 rounded-lg border p-4">
+        <h2 id="assessment-publication-heading" className="font-semibold">Publication</h2>
+        <p className="text-sm text-muted-foreground">
+          Enrolled students can access a published assessment while its course and module are published. Start rules still apply.
+        </p>
+        {snapshot?.publicationIssue && snapshot.publicationIssue.message !== accessError &&
+          <p className="text-sm text-destructive" role="status">{snapshot.publicationIssue.message}</p>}
+        {frozenInvalid && saved.isPublished && <p className="text-sm text-muted-foreground">
+          The questions are read-only. If you unpublish this assessment, you may be unable to publish it again.
+        </p>}
+        {saved.isPublished ? <AlertDialog>
+          <AlertDialogTrigger asChild><Button type="button" variant="outline" disabled={accessDisabled}>Unpublish</Button></AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Unpublish assessment?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Student access will be interrupted. Saved work and results are kept, and attempt deadlines continue.
+                {frozenInvalid && " The questions are read-only and the assessment may be ineligible for republication."}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction disabled={accessDisabled} onClick={() => publish(false)}>Unpublish assessment</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog> : <>
+          <Button type="button" disabled={accessDisabled || publishNeedsDraftReview} onClick={() => publish(true)}>Publish</Button>
+          {publishNeedsDraftReview && <p className="text-sm text-muted-foreground">
+            Save or discard open settings, question or password changes before publishing.
+          </p>}
+        </>}
+      </section>
+      <section aria-labelledby="assessment-password-heading" className="space-y-3 rounded-lg border p-4">
+        <h2 id="assessment-password-heading" className="font-semibold">Assessment password</h2>
+        <p className="text-sm text-muted-foreground">
+          {saved.passwordRequired ? "Password protection is enabled." : "Password protection is disabled."}
+          {" "}Protection applies to new attempts and retakes. Students can resume their active attempts without a password.
+        </p>
+        {passwordReview && <div className="space-y-2 rounded-md border p-3 text-sm">
+          <p>The saved status shows that protection is {saved.passwordRequired ? "enabled" : "disabled"}.
+            The status cannot confirm which password was saved or whether the earlier request caused the change.
+            An earlier request may still finish. Enter the password again if you choose to set or replace it.</p>
+          <Button type="button" variant="outline" onClick={acknowledgePassword}>Acknowledge and continue</Button>
+        </div>}
+        <form aria-label="Change assessment password" autoComplete="off" className="space-y-2" onSubmit={savePassword}>
+          <Label htmlFor="edit-assessment-password">New password</Label>
+          <Input id="edit-assessment-password" type="password" autoComplete="off" value={password}
+            disabled={accessDisabled} onChange={event => setPassword(event.target.value)} />
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" variant="outline" disabled={accessDisabled}>
+              {saved.passwordRequired ? "Replace password" : "Set password"}
+            </Button>
+            {password && <Button type="button" variant="ghost" disabled={accessDisabled} onClick={() => setPassword("")}>
+              Clear password draft
+            </Button>}
+            {saved.passwordRequired && <AlertDialog>
+              <AlertDialogTrigger asChild><Button type="button" variant="outline" disabled={accessDisabled}>Remove protection</Button></AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Remove password protection?</AlertDialogTitle>
+                  <AlertDialogDescription>Eligible students will be able to start a new attempt without a password.</AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction disabled={accessDisabled} onClick={() => void changeAccess("password",
+                    () => assessmentManagementApi.setPassword(activityId, "", sessionId), "Password protection removed.")}>
+                    Remove password protection
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>}
+          </div>
+        </form>
+      </section>
       {(oldTiming || oldAllowance) && <p className="text-sm text-muted-foreground">
         {oldTiming && (typeof saved.timeLimitMinutes === "number" && saved.timeLimitMinutes <= 0
           ? `Existing assessment is untimed (stored value ${saved.timeLimitMinutes}). `
@@ -359,19 +574,21 @@ function AssessmentEditor({ activityId, accountId, sessionId, apiTarget }: {
       </div>}
       <form aria-label="Edit assessment settings" className="space-y-4" onSubmit={(event) => void save(event)}>
         <AssessmentSettingsFields prefix="edit-assessment" draft={draft} onChange={updateSettings}
-          disabled={busy || questionBusy || pending !== null || questionChange !== null || conflicts.length > 0} />
+          disabled={accessBlocked || busy || questionBusy || pending !== null || questionChange !== null || conflicts.length > 0} />
         <div className="flex flex-wrap gap-2">
-          <Button type="submit" disabled={busy || questionBusy || pending !== null || questionChange !== null || conflicts.length > 0}>
+          <Button type="submit" disabled={accessBlocked || busy || questionBusy || pending !== null || questionChange !== null || conflicts.length > 0}>
             {busy ? "Saving settings..." : "Save settings"}
           </Button>
+          {settingsDirty && <Button type="button" variant="ghost" disabled={accessDisabled}
+            onClick={() => installSettings(saved, settingsDraft(saved), [])}>Discard settings changes</Button>}
           {pending && !busy && <Button type="button" variant="outline" onClick={refresh}>Check saved settings</Button>}
         </div>
       </form>
     </>}
     {snapshot && <div hidden={readState === "unavailable" || readState === "expired" || readState === "failed"}>
       <AssessmentQuestionsPanel snapshot={snapshot} pending={questionChange} busy={questionBusy}
-        disabled={readState !== "ready" || busy || pending !== null} notice={questionNotice} error={questionError}
-        onWrite={writeQuestion} onDismiss={dismissQuestionChange} onRefresh={() => void refresh()} />
+        disabled={accessBlocked || busy || pending !== null} notice={questionNotice} error={questionError}
+        onWrite={writeQuestion} onDismiss={dismissQuestionChange} onRefresh={() => void refresh()} onDraftOpenChange={setQuestionDraftOpen} />
     </div>}
   </section>;
 }

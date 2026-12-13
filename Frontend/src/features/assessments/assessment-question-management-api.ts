@@ -28,6 +28,7 @@ const snapshotSchema = z.object({
   readOnlyReasons: z.array(z.enum(["published", "grouped", "attemptHistory"])),
   liveQuestionCount: z.number().int().nonnegative(), participationQuestionCount: z.number().int().nonnegative().nullable(),
   availablePoints: z.number().nullable(), selectionIssue: z.string().nullable(),
+  publicationIssue: z.object({ code: z.string(), message: z.string() }).nullish(),
 });
 const receiptSchema = z.object({ revision: revisionSchema, questionId: z.string().min(1) });
 

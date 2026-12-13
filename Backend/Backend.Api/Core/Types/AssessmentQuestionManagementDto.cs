@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Backend.Api.Core.Common;
 
 namespace Backend.Api.Core.Types;
 
@@ -15,6 +16,6 @@ public sealed record ManagedAssessmentQuestionGroup(string Id, int OrderIndex, i
 public sealed record AssessmentQuestionManagementResponse(ManagedAssessmentResponse Settings,
     IReadOnlyList<ManagedAssessmentQuestion> Questions, IReadOnlyList<ManagedAssessmentQuestionGroup> Groups,
     IReadOnlyList<string> ReadOnlyReasons, int LiveQuestionCount, int? ParticipationQuestionCount,
-    decimal? AvailablePoints, string? SelectionIssue);
+    decimal? AvailablePoints, string? SelectionIssue, Error? PublicationIssue = null);
 
 public sealed record AssessmentQuestionMutationResponse(string Revision, string QuestionId);

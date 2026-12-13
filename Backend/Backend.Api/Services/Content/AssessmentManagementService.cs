@@ -19,6 +19,7 @@ public interface IAssessmentManagementService
     Task<Result<ManagedAssessmentResponse?>> RecoverAsync(long moduleId, Guid operationId, CancellationToken ct);
     Task<ManagedAssessmentResponse?> GetAsync(long activityId, CancellationToken ct);
     Task<Result<ManagedAssessmentResponse>> UpdateAsync(long activityId, AssessmentSettingsUpdateRequest request, CancellationToken ct);
+    Task<Result<ManagedAssessmentResponse>> SetPublicationAsync(long activityId, bool published, string? expectedRevision, CancellationToken ct);
 }
 
 public sealed class AssessmentManagementService(
@@ -27,6 +28,8 @@ public sealed class AssessmentManagementService(
 {
     private static readonly Error Reserved = new("assessment.creation_operation_reserved",
         "This creation operation is reserved for an unavailable assessment.");
+    private static readonly Error StalePublication = new("assessment.publication_stale",
+        "The assessment changed. Check the saved assessment before changing publication again.");
 
     public async Task<Result<ManagedAssessmentResponse>> CreateAsync(long moduleId, Guid operationId,
         AssessmentSettings input, CancellationToken ct)
@@ -132,6 +135,53 @@ public sealed class AssessmentManagementService(
 
         ApplySettings(assessment, input);
         await db.SaveChangesAsync(ct);
+        var saved = await ReadAsync(db, activityId, ct);
+        if (saved is null)
+            return Result.Failure<ManagedAssessmentResponse>(ResultError.NotFound);
+        await transaction.CommitAsync(ct);
+        return Result.Success(saved);
+    }
+
+    public async Task<Result<ManagedAssessmentResponse>> SetPublicationAsync(long activityId, bool published,
+        string? expectedRevision, CancellationToken ct)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await AssessmentSettingsLock.AcquireAsync(db, activityId, shared: false, ct);
+        var target = OwnedAssessment(db, activityId, currentUser.UserId);
+        var activity = await target.AsNoTracking().Include(a => a.Assessment).SingleOrDefaultAsync(ct);
+        if (activity?.Assessment is not { } assessment)
+            return Result.Failure<ManagedAssessmentResponse>(ResultError.NotFound);
+        if (string.IsNullOrEmpty(expectedRevision))
+            return Result.Failure<ManagedAssessmentResponse>("assessment.publication_revision_required", "Read the assessment before changing publication.");
+        if (expectedRevision.Length != 16 || !expectedRevision.All(Uri.IsHexDigit))
+            return Result.Failure<ManagedAssessmentResponse>("assessment.invalid_publication_revision", "Supply a valid assessment revision.");
+        if (expectedRevision != RevisionOf(activity))
+            return Result.Failure<ManagedAssessmentResponse>(StalePublication);
+
+        if (published)
+        {
+            var questions = await QuestionSelectionService.LiveQuestions(db, assessment.Id).AsNoTracking().ToListAsync(ct);
+            var groups = await QuestionSelectionService.ReadGroupsAsync(db, assessment.Id, ct);
+            var plan = QuestionSelectionService.Validate(assessment.Id, questions, groups);
+            if (AssessmentPublication.Validate(assessment, questions, plan, DateTime.UtcNow) is { } issue)
+                return Result.Failure<ManagedAssessmentResponse>(issue);
+        }
+
+        if (activity.IsPublished == published)
+        {
+            await transaction.CommitAsync(ct);
+            return Result.Success(ToManaged(activity, assessment, sqids));
+        }
+
+        if (NextRevisionTime(activity.UpdatedAt) is not { } revisedAt)
+            return Result.Failure<ManagedAssessmentResponse>("assessment.publication_revision_exhausted", "The assessment revision cannot be advanced.");
+        var changed = await target.Where(a => a.UpdatedAt == activity.UpdatedAt).ExecuteUpdateAsync(setters => setters
+            .SetProperty(a => a.IsPublished, published)
+            .SetProperty(a => a.UpdatedAt, revisedAt), ct);
+        if (changed == 0)
+            return Result.Failure<ManagedAssessmentResponse>(StalePublication);
+
         var saved = await ReadAsync(db, activityId, ct);
         if (saved is null)
             return Result.Failure<ManagedAssessmentResponse>(ResultError.NotFound);

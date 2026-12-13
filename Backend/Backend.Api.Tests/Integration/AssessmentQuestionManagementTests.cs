@@ -521,7 +521,10 @@ public sealed class AssessmentQuestionManagementTests(WorkspaceApiFactory api)
         await check.RollbackAsync();
     }
 
-    private async Task ObserveLockAsync(long activityId, string mode, bool granted)
+    private Task ObserveLockAsync(long activityId, string mode, bool granted) =>
+        ObserveLockAsync(api, activityId, mode, granted);
+
+    internal static async Task ObserveLockAsync(WorkspaceApiFactory api, long activityId, string mode, bool granted)
     {
         await using var db = await api.OpenDbAsync();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));

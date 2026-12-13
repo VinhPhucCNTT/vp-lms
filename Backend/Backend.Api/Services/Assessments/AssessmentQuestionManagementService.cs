@@ -37,8 +37,8 @@ public sealed class AssessmentQuestionManagementService(
         if (activity?.Assessment is not { } assessment)
             return null;
 
-        var questions = await Questions(db, assessment.Id).AsNoTracking().ToListAsync(ct);
-        var groups = await ReadGroupsAsync(db, assessment.Id, ct);
+        var questions = await QuestionSelectionService.LiveQuestions(db, assessment.Id).AsNoTracking().ToListAsync(ct);
+        var groups = await QuestionSelectionService.ReadGroupsAsync(db, assessment.Id, ct);
         var reasons = new List<string>();
         if (await HasAttemptsAsync(db, assessment.Id, ct)) reasons.Add("attemptHistory");
         if (activity.IsPublished) reasons.Add("published");
@@ -51,7 +51,8 @@ public sealed class AssessmentQuestionManagementService(
         var empty = questions.Count == 0 && groups.Count == 0;
         return new AssessmentQuestionManagementResponse(AssessmentManagementService.ToManaged(activity, assessment, sqids),
             questions.Select(ToManaged).ToArray(), projectedGroups, reasons, questions.Count,
-            empty ? 0 : plan.Value?.QuestionCount, empty ? 0 : plan.Value?.AvailablePoints, empty ? null : plan.Error?.Code);
+            empty ? 0 : plan.Value?.QuestionCount, empty ? 0 : plan.Value?.AvailablePoints, empty ? null : plan.Error?.Code,
+            AssessmentPublication.Validate(assessment, questions, plan, DateTime.UtcNow));
     }
 
     public Task<Result<AssessmentQuestionMutationResponse>> WriteAsync(long activityId, string? revision, long? questionId,
@@ -87,8 +88,8 @@ public sealed class AssessmentQuestionManagementService(
         if (await HasAttemptsAsync(db, assessment.Id, ct))
             return Result.Failure<AssessmentQuestionMutationResponse>("assessment_question.attempt_history", "Question editing is permanently disabled because this assessment has attempt history.");
 
-        var groups = await ReadGroupsAsync(db, assessment.Id, ct);
-        var questions = await Questions(db, assessment.Id).ToListAsync(ct);
+        var groups = await QuestionSelectionService.ReadGroupsAsync(db, assessment.Id, ct);
+        var questions = await QuestionSelectionService.LiveQuestions(db, assessment.Id).ToListAsync(ct);
         if (IsGrouped(questions, groups))
             return Result.Failure<AssessmentQuestionMutationResponse>("assessment_question.grouped", "Grouped assessment questions are read-only.");
         if (AssessmentManagementService.NextRevisionTime(activity.UpdatedAt) is not { } revisedAt)
@@ -106,15 +107,8 @@ public sealed class AssessmentQuestionManagementService(
         return Result.Success(new AssessmentQuestionMutationResponse(AssessmentManagementService.RevisionOf(revisedAt), sqids.Encode(question.Id)));
     }
 
-    private static IQueryable<AssessmentQuestion> Questions(AppDbContext db, long assessmentId) =>
-        db.AssessmentQuestions.Where(q => q.AssessmentId == assessmentId).OrderBy(q => q.OrderIndex).ThenBy(q => q.Id);
-
     private static Task<bool> HasAttemptsAsync(AppDbContext db, long assessmentId, CancellationToken ct) =>
         db.AssessmentAttempts.IgnoreQueryFilters().AnyAsync(attempt => attempt.AssessmentId == assessmentId, ct);
-
-    private static Task<List<AssessmentQuestionGroup>> ReadGroupsAsync(AppDbContext db, long assessmentId, CancellationToken ct) =>
-        db.AssessmentQuestionGroups.IgnoreQueryFilters().AsNoTracking().Where(group => group.AssessmentId == assessmentId)
-            .OrderBy(group => group.OrderIndex).ThenBy(group => group.Id).ToListAsync(ct);
 
     private static bool IsGrouped(IReadOnlyList<AssessmentQuestion> questions, IReadOnlyList<AssessmentQuestionGroup> groups) =>
         groups.Count > 0 || questions.Any(question => question.GroupId is not null);
