@@ -36,6 +36,7 @@ public sealed class AssessmentAttemptService(
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var studentId = currentUser.UserId;
         await using var transaction = await LockAsync(db, activityId, studentId, ct);
+        await AssessmentSettingsLock.AcquireAsync(db, activityId, shared: true, ct);
         var assessment = await StudentAssessmentAccess.Query(db, studentId)
             .SingleOrDefaultAsync(a => a.ActivityId == activityId, ct);
         if (assessment is null)
@@ -216,13 +217,21 @@ public sealed class AssessmentAttemptService(
             return UnsupportedAttempt();
 
         var now = DateTime.UtcNow;
-        if (submit || IsExpired(attempt, now))
+        var finalized = submit || IsExpired(attempt, now);
+        if (finalized)
         {
             var result = await FinalizeAsync(db, attempt, now, ct);
             if (!result.IsSuccess)
                 return result;
         }
         await transaction.CommitAsync(ct);
+        if (finalized)
+        {
+            // The attempt's aggregate now exists in committed state. Check current disclosure only
+            // after commit so a visibility flag from before grading can't authorize a hidden score.
+            attempt.Assessment.ShowResults = await StudentAssessmentAccess.Query(db, studentId)
+                .AnyAsync(a => a.Id == attempt.AssessmentId && a.ShowResults, ct);
+        }
         return Result.Success(attempt);
     }
 

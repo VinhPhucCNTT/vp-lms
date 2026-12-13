@@ -35,6 +35,7 @@ import { StudentExplore } from "@/features/explore/pages/student-explore";
 
 import { InstructorAssessments } from "@/features/assessments/pages/instructor-assessments";
 import { InstructorAssessmentManage } from "@/features/assessments/pages/instructor-assessment-manage";
+import { InstructorAssessmentEditor } from "@/features/assessments/pages/instructor-assessment-editor";
 import { InstructorAttemptReview } from "@/features/assessments/pages/instructor-attempt-review";
 import { QuestionBankList } from "@/features/assessments/pages/question-bank-list";
 import { QuestionBankDetail } from "@/features/assessments/pages/question-bank-detail";
@@ -84,6 +85,7 @@ function App() {
                   <Route path="courses/:courseId" element={<InstructorCourseDetail />} />
                   <Route path="submissions" element={<InstructorSubmissions />} />
                   <Route path="assessments" element={<InstructorAssessments />} />
+                  <Route path="assessments/manage/:activityId" element={<InstructorAssessmentEditor />} />
                   <Route path="assessments/:assessmentId" element={<InstructorAssessmentManage />} />
                   <Route path="assessments/:assessmentId/attempts/:attemptId" element={<InstructorAttemptReview />} />
                   <Route path="question-banks" element={<QuestionBankList />} />

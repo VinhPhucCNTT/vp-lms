@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { z } from "zod";
+import { useSearchParams } from "react-router-dom";
 import { PlusIcon } from "lucide-react";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
@@ -16,6 +17,10 @@ import {
 } from "../api/module-management-api";
 
 const pageSize = 10;
+function returnPage(value: string | null) {
+  const page = Number(value);
+  return Number.isSafeInteger(page) && page >= 1 && page <= 214748364 ? page : 1;
+}
 const emptyDraft = { title: "", description: "" };
 const pendingSchema = z.object({ request: moduleCreationSchema, conflict: z.boolean() });
 type PendingCreation = z.infer<typeof pendingSchema>;
@@ -42,6 +47,8 @@ export function CourseModuleManagement({ courseId, accountId, token, courseBusy,
   courseId: string; accountId: string; token: string; courseBusy: boolean; coursePublished: boolean;
   onRecoveryChange: (needsAttention: boolean) => void;
 }) {
+  const [returnContext] = useSearchParams();
+  const returnModule = returnContext.get("module");
   const storageKey = `vp-lms.module-creation:${JSON.stringify([getBaseUrl(), accountId, courseId])}`;
   const [initial] = useState(() => readPending(storageKey));
   const [pending, setPending] = useState(initial.operation);
@@ -50,11 +57,11 @@ export function CourseModuleManagement({ courseId, accountId, token, courseBusy,
   const [createOpen, setCreateOpen] = useState(false);
   const [canRetry, setCanRetry] = useState(false);
   const [edit, setEdit] = useState<Edit | null>(null);
-  const [activitiesModuleId, setActivitiesModuleId] = useState<string | null>(null);
-  const [activitiesOpen, setActivitiesOpen] = useState(false);
+  const [activitiesModuleId, setActivitiesModuleId] = useState(returnModule);
+  const [activitiesOpen, setActivitiesOpen] = useState(returnModule !== null);
   const [activityNeedsAttention, setActivityNeedsAttention] = useState(false);
   const [unconfirmedId, setUnconfirmedId] = useState<string | null>(null);
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(() => returnModule ? returnPage(returnContext.get("modulePage")) : 1);
   const [result, setResult] = useState<ManagedModulePage | null>(null);
   const [loading, setLoading] = useState(true);
   const [readError, setReadError] = useState("");
@@ -327,6 +334,7 @@ export function CourseModuleManagement({ courseId, accountId, token, courseBusy,
         {activitiesModuleId === module.id && <div hidden={!activitiesOpen}>
           <ModuleLessonManagement key={module.id}
             courseId={courseId} moduleId={module.id} moduleTitle={module.title} accountId={accountId} token={token}
+            modulePage={page} initialActivityPage={returnModule === module.id ? returnPage(returnContext.get("activityPage")) : 1}
             parentBusy={writeDisabled} parentsPublished={coursePublished && module.isPublished}
             onCreationConfirmed={refresh} onRecoveryChange={setActivityNeedsAttention} />
         </div>}

@@ -39,12 +39,16 @@ public class ActivityService(
     private readonly CurrentUserService _currentUserService = currentUserService;
     private readonly IMapper _mapper = mapper;
 
-    internal static IQueryable<CourseActivity> InstructorListActivities(AppDbContext db) => db.CourseActivities
+    internal static IQueryable<CourseActivity> InstructorListActivities(AppDbContext db) => WithValidAssessmentAssociations(db.CourseActivities
         .AsNoTracking()
         .Where(a => a.Type != ActivityType.Lesson || (a.Lesson != null && a.Assignment == null &&
             a.Assessment == null && a.Problem == null))
         .Where(a => a.Type != ActivityType.Assignment || (a.Assignment != null && a.Lesson == null &&
-            a.Assessment == null && a.Problem == null));
+            a.Assessment == null && a.Problem == null)));
+
+    internal static IQueryable<CourseActivity> WithValidAssessmentAssociations(IQueryable<CourseActivity> activities) =>
+        activities.Where(a => a.Type != ActivityType.Assessment || (a.Assessment != null && !a.Assessment.IsDeleted &&
+            a.Lesson == null && a.Assignment == null && a.Problem == null));
 
     internal static Task LockAppendAsync(AppDbContext db, long moduleId, CancellationToken ct)
     {

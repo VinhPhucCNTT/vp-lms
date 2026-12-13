@@ -147,7 +147,7 @@ export function InstructorAssessmentManage() {
             <CardContent className="space-y-4">
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 <div className="space-y-1">
-                  <Label className="text-xs text-muted-foreground">Status</Label>
+                  <Label className="text-xs text-muted-foreground mr-2">Status</Label>
                   <Badge variant={assessment.status === "published" ? "success" : "secondary"}>
                     {assessment.status ?? "draft"}
                   </Badge>

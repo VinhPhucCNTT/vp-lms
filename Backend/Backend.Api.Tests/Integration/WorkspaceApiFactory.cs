@@ -5,6 +5,7 @@ using Backend.Persistence.Data;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -70,6 +71,10 @@ public sealed class WorkspaceApiFactory : IAsyncLifetime
 
     internal WebApplicationFactory<Program> WithLogger(ILoggerProvider provider) =>
         host!.WithWebHostBuilder(builder => builder.ConfigureServices(services => services.AddSingleton(provider)));
+
+    internal WebApplicationFactory<Program> WithCommandInterceptor(DbCommandInterceptor interceptor) =>
+        host!.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            services.ConfigureDbContext<AppDbContext>(options => options.AddInterceptors(interceptor))));
 
     internal HttpClient CreateClient() => host!.CreateClient(new WebApplicationFactoryClientOptions
     {

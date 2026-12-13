@@ -1,3 +1,4 @@
+using System.Data;
 using AutoMapper;
 using Backend.Api.Core.Authorization;
 using Backend.Api.Core.Common;
@@ -85,6 +86,9 @@ public class AssessmentService(
     public async Task<List<AssessmentListResponse>> QueryAsync(CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        // Use one committed snapshot for disclosure settings, attempt status, and scores.
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
         var userId = _currentUserService.UserId;
         var assessments = await StudentAssessmentAccess.Query(db, userId)
             .AsNoTracking()
@@ -119,6 +123,7 @@ public class AssessmentService(
                 participation.Points));
         }
 
+        await transaction.CommitAsync(ct);
         return result;
     }
 

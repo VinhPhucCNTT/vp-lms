@@ -53,7 +53,7 @@ internal sealed class WorkspaceData(WorkspaceApiFactory api) : IAsyncDisposable
         SecondActivity = AddActivity(MainModule, "Assignment", 20, ActivityType.Assignment);
         FirstActivity = AddActivity(MainModule, "Lesson", 10, ActivityType.Lesson);
         FirstActivity.Lesson = new Lesson { ContentMarkdown = LessonMarkdown };
-        AddActivity(MainModule, "Draft", 5, ActivityType.Assessment, published: false);
+        AddActivity(MainModule, "Draft", 5, ActivityType.Assessment, published: false).Assessment = new Assessment();
         AddActivity(MainModule, "Deleted", 1, ActivityType.Problem, deleted: true);
         AddActivity(DraftModule, "Published child", 0, ActivityType.Lesson);
         AddActivity(DeletedModule, "Published child", 0, ActivityType.Lesson);

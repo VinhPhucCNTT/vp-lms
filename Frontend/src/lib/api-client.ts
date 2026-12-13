@@ -3,6 +3,7 @@ import type { User, UserRole } from "@/types";
 const TOKEN_KEY = "lms-token";
 const USER_KEY = "lms-user";
 const ANTIFORGERY_HEADER = "X-CSRF-TOKEN";
+let sessionGeneration = 0;
 
 export function getBaseUrl(): string {
     return import.meta.env.VITE_API_BASE_URL ?? "http://localhost:5039";
@@ -14,10 +15,12 @@ export function getToken(): string | null {
 
 export function setToken(token: string): void {
     localStorage.setItem(TOKEN_KEY, token);
+    sessionGeneration++;
 }
 
 export function clearToken(): void {
     localStorage.removeItem(TOKEN_KEY);
+    sessionGeneration++;
 }
 
 export function getStoredUser(): User | null {
@@ -55,20 +58,28 @@ type RequestOptions = {
     headers?: Record<string, string>;
     signal?: AbortSignal;
     skipAuth?: boolean;
+    expireSessionOnAntiforgery401?: boolean;
 };
 
-async function getAntiforgeryToken(): Promise<string> {
-    const headers: Record<string, string> = {};
-    const token = getToken();
-    if (token) {
-        headers["Authorization"] = `Bearer ${token}`;
+function expiredSession(isCurrentSession: () => boolean) {
+    // A delayed response must not sign out a different session.
+    if (isCurrentSession()) {
+        clearToken();
+        clearStoredUser();
     }
+    return new ApiError(401, "Your session has expired. Please sign in again.");
+}
 
+async function getAntiforgeryToken(token: string, signal?: AbortSignal, onUnauthorized?: () => ApiError): Promise<string> {
     const response = await fetch(`${getBaseUrl()}/api/antiforgery/token`, {
         credentials: "include",
-        headers,
+        headers: { Authorization: `Bearer ${token}` },
+        signal,
     });
 
+    if (response.status === 401) {
+        throw onUnauthorized?.() ?? new ApiError(401, "Your session has expired. Please sign in again.");
+    }
     if (!response.ok) {
         throw new ApiError(response.status, "Unable to obtain an anti-forgery token.");
     }
@@ -86,6 +97,9 @@ async function requestResponse(path: string, opts: RequestOptions = {}): Promise
 
     const url = `${getBaseUrl()}${path}`;
     const requestToken = getToken();
+    const requestGeneration = sessionGeneration;
+    // A fast same-account sign-in can yield the same JWT string.
+    const isCurrentSession = () => sessionGeneration === requestGeneration && getToken() === requestToken;
     const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
     const finalHeaders: Record<string, string> = { ...headers };
 
@@ -99,7 +113,12 @@ async function requestResponse(path: string, opts: RequestOptions = {}): Promise
     }
 
     if (!skipAuth && requestToken && ["POST", "PUT", "PATCH", "DELETE"].includes(method.toUpperCase())) {
-        finalHeaders[ANTIFORGERY_HEADER] = await getAntiforgeryToken();
+        // Only callers that handle the same-tab session transition opt into clearing credentials here.
+        const onUnauthorized = opts.expireSessionOnAntiforgery401 ? () => expiredSession(isCurrentSession) : undefined;
+        finalHeaders[ANTIFORGERY_HEADER] = await getAntiforgeryToken(requestToken, signal, onUnauthorized);
+        signal?.throwIfAborted();
+        if (!isCurrentSession())
+            throw new ApiError(401, "Your sign-in changed before the request was sent.");
     }
 
     let res: Response;
@@ -119,14 +138,7 @@ async function requestResponse(path: string, opts: RequestOptions = {}): Promise
         throw new ApiError(0, "Unable to reach the server. Please check your connection and try again.");
     }
 
-    if (res.status === 401) {
-        // A delayed response must not sign out a different session.
-        if (getToken() === requestToken) {
-            clearToken();
-            clearStoredUser();
-        }
-        throw new ApiError(401, "Your session has expired. Please sign in again.");
-    }
+    if (res.status === 401) throw expiredSession(isCurrentSession);
 
     if (res.status === 403) {
         throw new ApiError(403, "You do not have permission to perform this action.");
