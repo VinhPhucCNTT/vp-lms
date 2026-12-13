@@ -27,7 +27,21 @@ internal static class AssessmentQuestionAuthoring
 
     internal static Result<AuthoredQuestion> Validate(AssessmentQuestionWriteRequest request, AssessmentQuestion? existing)
     {
-        var type = request.Type switch
+        var header = ValidateHeader(request.Type, request.Prompt);
+        if (!header.IsSuccess)
+            return Result.Failure<AuthoredQuestion>(header.Error!);
+        if (ReadPoints(request.Points) is not { } points)
+            return Result.Failure<AuthoredQuestion>("assessment_question.invalid_points", "Enter points from 0.01 to 999.99 with up to two decimal places.");
+        var (type, prompt) = header.Value;
+        var content = ValidateContent(type, request.Content, existing?.QuestionType, existing?.QuestionData);
+        return content.Value is { } saved
+            ? Result.Success(new AuthoredQuestion(type, prompt, points, saved))
+            : Result.Failure<AuthoredQuestion>(content.Error!);
+    }
+
+    internal static Result<(QuestionType Type, string Prompt)> ValidateHeader(string? questionType, string? text)
+    {
+        var type = questionType switch
         {
             nameof(QuestionType.MultipleChoice) => QuestionType.MultipleChoice,
             nameof(QuestionType.MultipleSelect) => QuestionType.MultipleSelect,
@@ -36,46 +50,53 @@ internal static class AssessmentQuestionAuthoring
             _ => (QuestionType?)null
         };
         if (type is null)
-            return Result.Failure<AuthoredQuestion>("assessment_question.invalid_type", "Choose a supported question type.");
-        if (CleanText(request.Prompt, 4000) is not { } prompt)
-            return Result.Failure<AuthoredQuestion>("assessment_question.invalid_prompt", "Enter a prompt of up to 4,000 characters.");
-        if (ReadPoints(request.Points) is not { } points)
-            return Result.Failure<AuthoredQuestion>("assessment_question.invalid_points", "Enter points from 0.01 to 999.99 with up to two decimal places.");
-        if (request.Content.ValueKind != JsonValueKind.Object)
-            return Result.Failure<AuthoredQuestion>(InvalidContent);
+            return Result.Failure<(QuestionType, string)>("assessment_question.invalid_type", "Choose a supported question type.");
+        if (CleanText(text, 4000) is not { } prompt)
+            return Result.Failure<(QuestionType, string)>("assessment_question.invalid_prompt", "Enter a prompt of up to 4,000 characters.");
+        return Result.Success((type.Value, prompt));
+    }
+
+    internal static Result<JsonDocument> ValidateContent(QuestionType type, JsonElement input,
+        QuestionType? existingType, JsonDocument? existingData)
+    {
+        if (input.ValueKind != JsonValueKind.Object)
+            return Result.Failure<JsonDocument>(InvalidContent);
 
         JsonDocument? content;
         try
         {
             content = type switch
             {
-                QuestionType.MultipleChoice or QuestionType.MultipleSelect => ReadChoices(request.Content,
-                    existing?.QuestionType == type ? ParticipationQuestion.Read(type.Value, existing.QuestionData) : null),
-                QuestionType.ShortAnswer => ReadShortText(request.Content),
-                QuestionType.TrueFalse => request.Content.Deserialize<BooleanInput>(RequestJson)?.CorrectAnswer is { } key
+                QuestionType.MultipleChoice or QuestionType.MultipleSelect => ReadChoices(input,
+                    existingType == type && existingData is not null ? ParticipationQuestion.Read(type, existingData) : null),
+                QuestionType.ShortAnswer => ReadShortText(input),
+                QuestionType.TrueFalse => input.Deserialize<BooleanInput>(RequestJson)?.CorrectAnswer is { } key
                     ? JsonSerializer.SerializeToDocument(new { correctAnswer = key }) : null,
                 _ => null
             };
         }
         catch (JsonException)
         {
-            return Result.Failure<AuthoredQuestion>(InvalidContent);
+            return Result.Failure<JsonDocument>(InvalidContent);
         }
         catch (InvalidOperationException)
         {
             // Invalid Unicode escapes can fail when a JsonElement is read as a string.
-            return Result.Failure<AuthoredQuestion>(InvalidContent);
+            return Result.Failure<JsonDocument>(InvalidContent);
         }
 
-        if (content is not null && ParticipationQuestion.Read(type.Value, content) is not null)
-            return Result.Success(new AuthoredQuestion(type.Value, prompt, points, content));
+        if (content is not null && ParticipationQuestion.Read(type, content) is not null)
+            return Result.Success(content);
         content?.Dispose();
-        return Result.Failure<AuthoredQuestion>(InvalidContent);
+        return Result.Failure<JsonDocument>(InvalidContent);
     }
 
-    internal static JsonElement? OwnerContent(AssessmentQuestion question)
+    internal static JsonElement? OwnerContent(AssessmentQuestion question) =>
+        OwnerContent(question.QuestionType, question.QuestionData);
+
+    internal static JsonElement? OwnerContent(QuestionType type, JsonDocument data)
     {
-        var content = ParticipationQuestion.Read(question.QuestionType, question.QuestionData);
+        var content = ParticipationQuestion.Read(type, data);
         if (content is null)
             return null;
         if (content.CorrectBoolean is { } key)
@@ -97,7 +118,7 @@ internal static class AssessmentQuestionAuthoring
         return points is >= 0.01m and <= 999.99m ? points : null;
     }
 
-    private static string? CleanText(string? text, int max)
+    internal static string? CleanText(string? text, int max)
     {
         text = text?.Trim();
         if (string.IsNullOrEmpty(text) || text.Length > max || text.Contains('\0'))

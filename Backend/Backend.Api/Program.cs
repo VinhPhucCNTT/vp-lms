@@ -205,6 +205,7 @@ builder.Services.Scan(scan => scan
 // Manual service registrations
 builder.Services.AddScoped<CurrentUserService>();
 builder.Services.AddScoped<IQuestionContentValidator, QuestionContentValidator>();
+builder.Services.AddScoped<QuestionBankService>();
 
 builder.Services.AddScoped<ICourseAuthorization, CourseAuthorization>();
 // builder.Services.AddScoped<IAssessmentAuthorization, AssessmentAuthorization>();
@@ -260,6 +261,7 @@ app.AddFileEndpoints();
 app.AddAssessmentEndpoints();
 app.AddAssessmentManagementEndpoints();
 app.AddAssessmentQuestionManagementEndpoints();
+app.AddQuestionBankEndpoints();
 app.AddUserEndpoints();
 app.AddCodingProblemEndpoints();
 app.AddJudgeSubmissionEndpoints();

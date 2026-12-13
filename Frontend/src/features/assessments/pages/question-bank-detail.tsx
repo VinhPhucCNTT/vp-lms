@@ -1,229 +1,175 @@
-import * as React from "react";
-import { useParams, Link } from "react-router-dom";
-import {
-  ArrowLeftIcon,
-  LockIcon,
-  LibraryIcon,
-  AlertCircleIcon,
-  EyeIcon,
-  EyeOffIcon,
-} from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { useCallback, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { ArrowLeftIcon, PlusIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Separator } from "@/components/ui/separator";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState, ErrorState, LoadingState } from "@/shared/components/api-states";
 import { PageHeader } from "@/shared/components/page-header";
-import {
-  getQuestionsByBank,
-  questionTypeLabels,
-  getBankById,
-} from "@/shared/data/question-bank";
-import { instructors } from "@/shared/data/users";
-import { questionTypeIconMap } from "../components/question-answer-renderer";
-import { useAuth } from "@/features/auth/auth-context";
-import { cn } from "@/lib/utils";
+import { questionTypeLabels } from "../assessment-question-management-api";
+import { BankQuestionForm } from "../components/assessment-question-form";
+import { BankMetadataForm, BankPagination, ConfirmBankRemoval } from "../components/question-bank-controls";
+import { editInput, questionBankApi, type ManagedBankQuestion } from "../question-bank-api";
+import { useQuestionBankSession, useQuestionBankWorkspace } from "../use-question-bank-workspace";
+
+const banksPath = "/instructor/question-banks";
+type Editor = { kind: "bank" } | { kind: "question"; question: ManagedBankQuestion | null };
+type Removal = { kind: "bank" } | { kind: "question"; question: ManagedBankQuestion };
 
 export function QuestionBankDetail() {
   const { bankId } = useParams<{ bankId: string }>();
-  const { user } = useAuth();
-  const currentInstructor = instructors.find((i) => i.id === user?.id) ?? instructors[0];
-  const bank = bankId ? getBankById(bankId) : undefined;
-  const bankQuestions = bank ? getQuestionsByBank(bank.id) : [];
-  const [expandedQ, setExpandedQ] = React.useState<Set<string>>(new Set());
+  const session = useQuestionBankSession();
+  if (!session || !bankId) return <ErrorState message="This question bank is unavailable." />;
+  return <OwnedBank key={JSON.stringify([session.key, bankId])} bankId={bankId} session={session} />;
+}
 
-  if (!bank) {
-    return (
-      <div className="flex items-center justify-center h-[60vh]">
-        <div className="text-center space-y-3">
-          <AlertCircleIcon className="size-10 text-muted-foreground mx-auto" />
-          <p className="text-muted-foreground">Question bank not found.</p>
-          <Button asChild variant="outline">
-            <Link to="/instructor/question-banks">Back to Question Banks</Link>
-          </Button>
-        </div>
-      </div>
-    );
-  }
+function OwnedBank({ bankId, session }: { bankId: string; session: { id: string; key: string } }) {
+  const navigate = useNavigate();
+  const [page, setPage] = useState(1);
+  const [editor, setEditor] = useState<Editor | null>(null);
+  const [removal, setRemoval] = useState<Removal | null>(null);
+  const [checkFirstPage, setCheckFirstPage] = useState(false);
+  const read = useCallback(async (signal: AbortSignal) => {
+    const [bank, questions] = await Promise.all([
+      questionBankApi.detail(bankId, session.id, signal),
+      questionBankApi.questions(bankId, page, session.id, signal),
+    ]);
+    return { bank, questions };
+  }, [bankId, page, session.id]);
+  const { state, reload, canWrite, saving, needsRead, problem, notice, write } = useQuestionBankWorkspace(session, read);
+  const saved = state.kind === "ready" ? state.value : null;
 
-  const isOwner = bank.ownerId === currentInstructor.id;
-  const owner = instructors.find((i) => i.id === bank.ownerId);
+  function closeEditor() { setEditor(null); }
+  function closeRemoval() { setRemoval(null); }
 
-  const toggleExpand = (qid: string) => {
-    setExpandedQ((prev) => {
-      const next = new Set(prev);
-      if (next.has(qid)) next.delete(qid);
-      else next.add(qid);
-      return next;
-    });
-  };
+  const back = <Button variant="outline" asChild>
+    <Link to={banksPath}><ArrowLeftIcon className="size-4" /> Back to Question Banks</Link>
+  </Button>;
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title={bank.name}
-        description={bank.description}
+      <PageHeader title={saved?.bank.name ?? "Question Bank"} description={saved?.bank.description ?? undefined}
         breadcrumbs={[
           { label: "Dashboard", href: "/instructor" },
-          { label: "Question Banks", href: "/instructor/question-banks" },
-          { label: bank.name },
+          { label: "Question Banks", href: banksPath },
+          { label: saved?.bank.name ?? "Question Bank" },
         ]}
-        actions={<>
-          <Badge variant="outline">Interface prototype · Sample data</Badge>
-          <Button variant="outline" asChild>
-            <Link to="/instructor/question-banks">
-              <ArrowLeftIcon className="size-4 mr-2" />Back
-            </Link>
-          </Button>
-        </>}
-      />
-
-      {/* Bank info banner */}
-      <Card>
-        <CardContent className="flex items-center justify-between p-4">
-          <div className="flex items-center gap-3">
-            <div className={cn(
-              "flex size-10 items-center justify-center rounded-lg",
-              isOwner ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"
-            )}>
-              {isOwner ? <LibraryIcon className="size-5" /> : <LockIcon className="size-5" />}
-            </div>
+        actions={back} />
+      {saving && <p role="status" className="text-sm text-muted-foreground">Saving changes…</p>}
+      {notice && <p role="status" className="text-sm">{notice}</p>}
+      {problem && <div role="alert" className="flex flex-wrap items-center gap-3 rounded-md border p-3 text-sm">
+        <p>{problem}</p>
+        {needsRead && <Button size="sm" variant="outline" onClick={() => {
+          if (checkFirstPage) setPage(1);
+          setCheckFirstPage(false);
+          reload();
+        }}>Check saved content</Button>}
+      </div>}
+      {state.kind === "loading" && <LoadingState label="Loading question bank…" />}
+      {state.kind === "error" && (state.unavailable
+        ? <EmptyState message="This question bank is unavailable." />
+        : <ErrorState message="The question bank could not be loaded." onRetry={reload} />)}
+      {saved && <>
+        <Card>
+          <CardContent className="flex flex-wrap items-center justify-between gap-4 p-4">
             <div>
-              <p className="text-sm font-medium">
-                {isOwner ? "Owned sample bank" : `Sample bank shared by ${owner?.firstName} ${owner?.lastName}`}
+              <p className="text-sm font-medium">{saved.bank.courseTitle ?? "Course unavailable"}</p>
+              <p className="text-sm text-muted-foreground">
+                {saved.bank.questionCount} {saved.bank.questionCount === 1 ? "question" : "questions"}
               </p>
             </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Stats */}
-      <div className="grid gap-4 md:grid-cols-3">
-        <Card>
-          <CardHeader className="pb-2"><CardTitle className="text-sm font-medium">Questions</CardTitle></CardHeader>
-          <CardContent><p className="text-2xl font-bold">{bankQuestions.length}</p></CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2"><CardTitle className="text-sm font-medium">Total Points</CardTitle></CardHeader>
-          <CardContent><p className="text-2xl font-bold">{bankQuestions.reduce((s, q) => s + q.points, 0)}</p></CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2"><CardTitle className="text-sm font-medium">Shared With</CardTitle></CardHeader>
-          <CardContent><p className="text-2xl font-bold">{bank.sharedWithInstructorIds.length + bank.sharedWithCourseIds.length}</p></CardContent>
-        </Card>
-      </div>
-
-      {/* Questions list */}
-      <Card>
-        <CardHeader className="flex-row items-center justify-between">
-          <div>
-            <CardTitle>Questions ({bankQuestions.length})</CardTitle>
-            <CardDescription>Expand a question to preview its sample answers.</CardDescription>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {bankQuestions.length === 0 ? (
-            <div className="py-12 text-center space-y-3">
-              <AlertCircleIcon className="size-10 text-muted-foreground mx-auto" />
-              <p className="text-sm text-muted-foreground">No questions in this bank yet.</p>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" disabled={!canWrite || editor !== null}
+                onClick={() => setEditor({ kind: "bank" })}>Edit bank</Button>
+              <Button variant="outline" disabled={!canWrite || editor !== null}
+                onClick={() => setRemoval({ kind: "bank" })}>Remove bank</Button>
             </div>
-          ) : (
-            <div className="space-y-2">
-              {bankQuestions.map((q) => {
-                const Icon = questionTypeIconMap[q.type];
-                const isExpanded = expandedQ.has(q.id);
-                return (
-                  <div key={q.id} className="rounded-lg border">
-                    <div className="flex items-start gap-3 p-3">
-                      <div className="flex items-center gap-2 pt-0.5">
-                        <Icon className="size-4 text-muted-foreground" />
-                      </div>
-                      <div className="flex-1 min-w-0 space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-medium">{q.title}</span>
-                          <Badge variant="outline" className="text-xs">{q.points} pts</Badge>
-                          <Badge
-                            variant="outline"
-                            className={cn(
-                              "text-xs",
-                              q.difficulty === "easy" && "border-success/20 text-success",
-                              q.difficulty === "medium" && "border-warning/20 text-warning-foreground",
-                              q.difficulty === "hard" && "border-destructive/20 text-destructive"
-                            )}
-                          >
-                            {q.difficulty}
-                          </Badge>
-                          <Badge variant="secondary" className="text-xs">{questionTypeLabels[q.type]}</Badge>
-                        </div>
-                        <p className="text-xs text-muted-foreground line-clamp-1">{q.text}</p>
-                        {q.tags && q.tags.length > 0 && (
-                          <div className="flex flex-wrap gap-1 pt-1">
-                            {q.tags.map((tag) => (
-                              <Badge key={tag} variant="outline" className="text-[10px] px-1.5 py-0">{tag}</Badge>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <Button variant="ghost" size="sm" aria-expanded={isExpanded}
-                          aria-label={`Preview ${q.title}`} onClick={() => toggleExpand(q.id)}>
-                          {isExpanded ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
-                        </Button>
-                      </div>
-                    </div>
-                    {isExpanded && (
-                      <>
-                        <Separator />
-                        <div className="p-4 space-y-3 bg-muted/30">
-                          <div>
-                            <Label className="text-xs text-muted-foreground">Question Text:</Label>
-                            <p className="text-sm mt-1">{q.text}</p>
-                          </div>
-                          {q.options && (
-                            <div className="space-y-1">
-                              <Label className="text-xs text-muted-foreground">Options:</Label>
-                              {q.options.map((opt) => (
-                                <div key={opt.id} className="flex items-center gap-2 text-sm">
-                                  <span className={cn("size-2 rounded-full", opt.isCorrect ? "bg-success" : "bg-muted-foreground/30")} />
-                                  <span className={opt.isCorrect ? "font-medium" : ""}>{opt.text}</span>
-                                  {opt.isCorrect && <Badge variant="success" className="text-[10px]">Correct</Badge>}
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                          {q.correctAnswer && (
-                            <div>
-                              <Label className="text-xs text-muted-foreground">Correct Answer:</Label>
-                              <p className="text-sm font-medium mt-1">{q.correctAnswer}</p>
-                            </div>
-                          )}
-                          {q.acceptedAnswers && (
-                            <div>
-                              <Label className="text-xs text-muted-foreground">Accepted Answers:</Label>
-                              <ul className="text-sm mt-1 space-y-0.5 list-disc list-inside">
-                                {q.acceptedAnswers.map((a, i) => <li key={i}>{a}</li>)}
-                              </ul>
-                            </div>
-                          )}
-                          {q.explanation && (
-                            <div>
-                              <Label className="text-xs text-muted-foreground">Explanation:</Label>
-                              <p className="text-sm mt-1 text-muted-foreground">{q.explanation}</p>
-                            </div>
-                          )}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+        {editor?.kind === "bank" && <BankMetadataForm initial={saved.bank} disabled={!canWrite}
+          onSave={metadata => void write(() => questionBankApi.edit(bankId, metadata, session.id),
+            closeEditor, "Bank details saved.", closeEditor)} onCancel={closeEditor} />}
+        <Card>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
+            <CardTitle>Questions</CardTitle>
+            <Button disabled={!canWrite || editor !== null} onClick={() => setEditor({ kind: "question", question: null })}>
+              <PlusIcon className="size-4" /> Add question
+            </Button>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {editor?.kind === "question" && <BankQuestionForm key={editor.question?.id ?? "new"} editing={editor.question !== null}
+              initial={editor.question ? editInput(editor.question) : undefined} disabled={!canWrite}
+              onSave={input => {
+                const questionId = editor.question?.id ?? null;
+                void write(() => questionBankApi.saveQuestion(bankId, questionId, input, session.id),
+                  () => { closeEditor(); if (!questionId) setPage(1); },
+                  questionId ? "Question saved." : "Question added.", () => {
+                    closeEditor();
+                    setCheckFirstPage(questionId === null);
+                  });
+              }} onCancel={closeEditor} />}
+            {saved.questions.maxCount === 0 && <EmptyState message="No questions in this bank yet." />}
+            {saved.questions.data.map(question => <QuestionRow key={question.id} question={question}
+              disabled={!canWrite || editor !== null} onEdit={() => setEditor({ kind: "question", question })}
+              onRemove={() => setRemoval({ kind: "question", question })} />)}
+            <BankPagination {...saved.questions} label="Bank question pages" disabled={editor !== null || saving || needsRead}
+              onPage={next => { setPage(next); reload(); }} />
+          </CardContent>
+        </Card>
+        <ConfirmBankRemoval target={removal?.kind === "bank"
+          ? { title: "Remove question bank?", description: `Remove “${saved.bank.name}” and hide its questions from your bank list.`,
+            action: "Remove bank" }
+          : removal?.kind === "question"
+            ? { title: "Remove question?", description: removal.question.prompt, action: "Remove question" } : null}
+          disabled={!canWrite} onCancel={closeRemoval} onConfirm={() => {
+            closeRemoval();
+            if (removal?.kind === "bank") {
+              void write(() => questionBankApi.remove(bankId, session.id), () => navigate(banksPath, { replace: true }),
+                "Bank removed.", closeRemoval);
+            } else if (removal?.kind === "question") {
+              const { question } = removal;
+              void write(() => questionBankApi.removeQuestion(bankId, question.id, session.id), () => {
+                const lastPage = Math.max(1, Math.ceil((saved.questions.maxCount - 1) / saved.questions.pageSize));
+                setPage(Math.min(page, lastPage));
+              }, "Question removed.", closeRemoval);
+            }
+          }} />
+      </>}
     </div>
   );
 }
 
-function Label({ className, children }: { className?: string; children: React.ReactNode }) {
-  return <span className={cn("block", className)}>{children}</span>;
+function QuestionRow({ question, disabled, onEdit, onRemove }: {
+  question: ManagedBankQuestion; disabled: boolean; onEdit: () => void; onRemove: () => void;
+}) {
+  const input = editInput(question);
+  const content = input?.content;
+  return (
+    <article className="space-y-3 rounded-lg border p-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 space-y-2">
+          <Badge variant="secondary">{input ? questionTypeLabels[input.type] : question.type}</Badge>
+          <p className="whitespace-pre-wrap break-words text-sm">{question.prompt}</p>
+        </div>
+        <div className="flex gap-2">
+          <Button variant="outline" size="sm" disabled={disabled || !input} onClick={onEdit}>Edit question</Button>
+          <Button variant="ghost" size="sm" disabled={disabled} onClick={onRemove}>Remove question</Button>
+        </div>
+      </div>
+      {content ? <details className="space-y-2 text-sm">
+        <summary className="w-fit cursor-pointer font-medium">Grading content</summary>
+        {"options" in content && <ul className="list-disc space-y-1 pl-5">
+          {content.options.map(option => <li key={option.id} className="break-words">
+            {option.text}{option.isCorrect && <Badge variant="success" className="ml-2">Correct</Badge>}
+          </li>)}
+        </ul>}
+        {"acceptedAnswers" in content && <>
+          <p>{content.isCaseSensitive ? "Match case" : "Ignore case"}</p>
+          <ul className="list-disc space-y-1 pl-5">{content.acceptedAnswers.map((answer, index) =>
+            <li key={index} className="break-words">{answer}</li>)}</ul>
+        </>}
+        {"correctAnswer" in content && <p>Correct answer {content.correctAnswer ? "True" : "False"}</p>}
+      </details> : <p className="text-sm text-muted-foreground">{question.contentIssue ?? "Grading content is unavailable."}</p>}
+    </article>
+  );
 }

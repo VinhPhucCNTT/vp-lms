@@ -11,11 +11,11 @@ export const questionTypeLabels: Record<AuthoringType, string> = {
 const ownerOptions = z.object({ options: z.array(z.object({ id: z.string(), text: z.string(), isCorrect: z.boolean() })) });
 const shortText = z.object({ acceptedAnswers: z.array(z.string()), isCaseSensitive: z.boolean() });
 const booleanKey = z.object({ correctAnswer: z.boolean() });
-const ownerContent = z.union([ownerOptions, shortText, booleanKey]);
+export const ownerQuestionContentSchema = z.union([ownerOptions, shortText, booleanKey]);
 
 const questionSchema = z.object({
   id: z.string().min(1), type: z.string(), prompt: z.string(), points: z.number(), orderIndex: z.number().int(),
-  groupId: z.string().nullable(), bankLinked: z.boolean(), content: ownerContent.nullable(), contentIssue: z.string().nullable(),
+  groupId: z.string().nullable(), bankLinked: z.boolean(), content: ownerQuestionContentSchema.nullable(), contentIssue: z.string().nullable(),
 });
 const groupSchema = z.object({
   id: z.string().min(1), orderIndex: z.number().int(), candidateCount: z.number().int().nonnegative(),
@@ -36,7 +36,8 @@ export type QuestionSnapshot = z.infer<typeof snapshotSchema>;
 export type ManagedQuestion = z.infer<typeof questionSchema>;
 export type QuestionContent = z.infer<typeof shortText> | z.infer<typeof booleanKey> |
   { options: { id?: string; text: string; isCorrect: boolean }[] };
-export type QuestionInput = { type: AuthoringType; prompt: string; points: number; content: QuestionContent };
+export type AuthoredQuestionInput = { type: AuthoringType; prompt: string; content: QuestionContent };
+export type QuestionInput = AuthoredQuestionInput & { points: number };
 export type QuestionChange =
   | { kind: "create"; revision: string; input: QuestionInput; previousIds: string[] }
   | { kind: "edit"; revision: string; id: string; base: QuestionInput; input: QuestionInput }

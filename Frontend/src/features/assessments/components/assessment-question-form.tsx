@@ -3,7 +3,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { authoringTypes, questionTypeLabels, type AuthoringType, type QuestionInput } from "../assessment-question-management-api";
+import {
+  authoringTypes, questionTypeLabels, type AuthoredQuestionInput, type AuthoringType, type QuestionInput,
+} from "../assessment-question-management-api";
 
 type Choice = { key: number; id?: string; text: string; isCorrect: boolean };
 type Draft = {
@@ -14,10 +16,10 @@ let nextFieldKey = 0;
 const newChoice = (text = "", isCorrect = false, id?: string): Choice => ({ key: ++nextFieldKey, text, isCorrect, id });
 const newAnswer = (text = "") => ({ key: ++nextFieldKey, text });
 
-function draftFrom(initial?: QuestionInput): Draft {
+function draftFrom(initial?: AuthoredQuestionInput & { points?: number }): Draft {
   const content = initial?.content;
   return {
-    type: initial?.type ?? "MultipleChoice", prompt: initial?.prompt ?? "", points: initial ? String(initial.points) : "1",
+    type: initial?.type ?? "MultipleChoice", prompt: initial?.prompt ?? "", points: String(initial?.points ?? 1),
     options: content && "options" in content
       ? content.options.map(({ id, text, isCorrect }) => newChoice(text, isCorrect, id)) : [newChoice(), newChoice()],
     answers: content && "acceptedAnswers" in content ? content.acceptedAnswers.map(newAnswer) : [newAnswer()],
@@ -30,17 +32,19 @@ function trim(text: string) {
   return text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
 }
 
-function inputFrom(draft: Draft): QuestionInput {
-  const { type } = draft;
-  const prompt = trim(draft.prompt);
-  if (!prompt || prompt.length > 4000 || prompt.includes("\0")) throw new Error("Enter a prompt of up to 4,000 characters.");
-  const points = Number(draft.points);
-  if (!/^(?:\d+|\d*\.\d{1,2})$/.test(draft.points) || points < 0.01 || points > 999.99)
+function readPoints(text: string) {
+  const points = Number(text);
+  if (!/^(?:\d+|\d*\.\d{1,2})$/.test(text) || points < 0.01 || points > 999.99)
     throw new Error("Enter points from 0.01 to 999.99 with up to two decimal places.");
+  return points;
+}
+
+function inputFrom(draft: Draft, prompt: string): AuthoredQuestionInput {
+  const { type } = draft;
 
   if (type === "TrueFalse") {
     if (draft.correct === null) throw new Error("Select True or False as the correct answer.");
-    return { type, prompt, points, content: { correctAnswer: draft.correct } };
+    return { type, prompt, content: { correctAnswer: draft.correct } };
   }
   if (type === "ShortAnswer") {
     const acceptedAnswers = draft.answers.map(answer => trim(answer.text));
@@ -49,7 +53,7 @@ function inputFrom(draft: Draft): QuestionInput {
     if (acceptedAnswers.length < 1 || acceptedAnswers.length > 20 ||
         acceptedAnswers.some(answer => !answer || answer.length > 500 || answer.includes("\0")))
       throw new Error("Enter 1 to 20 accepted answers of up to 500 characters each.");
-    return { type, prompt, points, content: { acceptedAnswers, isCaseSensitive: draft.sensitive } };
+    return { type, prompt, content: { acceptedAnswers, isCaseSensitive: draft.sensitive } };
   }
   const options = draft.options.map(({ id, text, isCorrect }) => ({ id, text: trim(text), isCorrect }));
   if (options.length < 2 || options.length > 12 || options.some(o => !o.text || o.text.length > 500 || o.text.includes("\0")))
@@ -57,13 +61,23 @@ function inputFrom(draft: Draft): QuestionInput {
   const correctCount = options.filter(o => o.isCorrect).length;
   if (type === "MultipleChoice" && correctCount !== 1) throw new Error("Select one correct option.");
   if (type === "MultipleSelect" && correctCount === 0) throw new Error("Select at least one correct option.");
-  return { type, prompt, points, content: { options } };
+  return { type, prompt, content: { options } };
 }
 
-export function AssessmentQuestionForm({ initial, editing, disabled, onSave, onCancel }: {
-  initial?: QuestionInput; editing: boolean; disabled: boolean;
-  onSave: (input: QuestionInput) => void; onCancel: () => void;
-}) {
+type FormState = { editing: boolean; disabled: boolean; onCancel: () => void };
+type AssessmentForm = FormState & { initial?: QuestionInput; onSave: (input: QuestionInput) => void };
+type BankForm = FormState & { initial?: AuthoredQuestionInput; onSave: (input: AuthoredQuestionInput) => void };
+
+export function AssessmentQuestionForm(props: AssessmentForm) {
+  return <QuestionAuthoringForm {...props} mode="assessment" />;
+}
+
+export function BankQuestionForm(props: BankForm) {
+  return <QuestionAuthoringForm {...props} mode="bank" />;
+}
+
+function QuestionAuthoringForm(props: (AssessmentForm & { mode: "assessment" }) | (BankForm & { mode: "bank" })) {
+  const { initial, editing, disabled, onCancel } = props;
   const prefix = useId();
   const [draft, setDraft] = useState(() => draftFrom(initial));
   const [error, setError] = useState("");
@@ -80,9 +94,15 @@ export function AssessmentQuestionForm({ initial, editing, disabled, onSave, onC
     event.preventDefault();
     if (disabled) return;
     try {
-      const value = inputFrom(draft);
+      const prompt = trim(draft.prompt);
+      if (!prompt || prompt.length > 4000 || prompt.includes("\0")) throw new Error("Enter a prompt of up to 4,000 characters.");
       setError("");
-      onSave(value);
+      if (props.mode === "assessment") {
+        const points = readPoints(draft.points);
+        props.onSave({ ...inputFrom(draft, prompt), points });
+      } else {
+        props.onSave(inputFrom(draft, prompt));
+      }
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Check the question before saving.");
     }
@@ -105,11 +125,11 @@ export function AssessmentQuestionForm({ initial, editing, disabled, onSave, onC
             {authoringTypes.map(type => <option value={type} key={type}>{questionTypeLabels[type]}</option>)}
           </select>
         </div>
-        <div className="space-y-2">
+        {props.mode === "assessment" && <div className="space-y-2">
           <Label htmlFor={prefix + "-points"}>Points</Label>
           <Input id={prefix + "-points"} inputMode="decimal" value={draft.points} className="w-28"
             onChange={event => patch({ points: event.target.value })} />
-        </div>
+        </div>}
       </div>
       <div className="space-y-2">
         <Label htmlFor={prefix + "-prompt"}>Prompt</Label>

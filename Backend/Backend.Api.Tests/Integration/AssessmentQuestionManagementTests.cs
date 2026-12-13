@@ -301,18 +301,8 @@ public sealed class AssessmentQuestionManagementTests(WorkspaceApiFactory api)
         await data.SeedAsync();
         var fixture = await DraftAsync(data);
         await using var db = await api.OpenDbAsync();
-        var bank = new QuestionBank { CourseId = data.Course.Id, OwnerId = data.Owner.Id, User = data.Owner, Name = "Fixture bank" };
-        db.Attach(data.Owner);
-        var source = new Question
-        {
-            QuestionBank = bank, Text = "Source prompt", QuestionType = QuestionType.TrueFalse, QuestionData = JsonDocument.Parse(FalseKey)
-        };
-        var copy = new AssessmentQuestion
-        {
-            AssessmentId = fixture.Id, OrderIndex = 5, Text = "Snapshot", QuestionType = QuestionType.TrueFalse,
-            QuestionData = JsonDocument.Parse(FalseKey), Question = source, Points = 1
-        };
-        db.AssessmentQuestions.AddRange(copy,
+        var (source, copy) = AddBankLinkedCopy(db, data, fixture.Id, QuestionType.TrueFalse, FalseKey, 1);
+        db.AssessmentQuestions.AddRange(
             new AssessmentQuestion { AssessmentId = fixture.Id, OrderIndex = 10, Text = new string('a', 4001),
                 QuestionType = QuestionType.Coding, QuestionData = JsonDocument.Parse("{}") },
             new AssessmentQuestion { AssessmentId = fixture.Id, OrderIndex = 20, Text = "Malformed",
@@ -345,6 +335,24 @@ public sealed class AssessmentQuestionManagementTests(WorkspaceApiFactory api)
         var untouched = await db.Questions.AsNoTracking().SingleAsync(q => q.Id == source.Id);
         Assert.Equal("Source prompt", untouched.Text);
         Assert.False(untouched.QuestionData.RootElement.GetProperty("correctAnswer").GetBoolean());
+    }
+
+    internal static (Question Source, AssessmentQuestion Copy) AddBankLinkedCopy(AppDbContext db, WorkspaceData data,
+        long assessmentId, QuestionType type, string key, decimal points)
+    {
+        db.Entry(data.Owner).State = EntityState.Unchanged;
+        var bank = new QuestionBank { CourseId = data.Course.Id, OwnerId = data.Owner.Id, User = data.Owner, Name = "Fixture bank" };
+        var source = new Question
+        {
+            QuestionBank = bank, Text = "Source prompt", QuestionType = type, QuestionData = JsonDocument.Parse(key)
+        };
+        var copy = new AssessmentQuestion
+        {
+            AssessmentId = assessmentId, OrderIndex = 5, Text = "Snapshot", QuestionType = type,
+            QuestionData = JsonDocument.Parse(key), Question = source, Points = points
+        };
+        db.AssessmentQuestions.Add(copy);
+        return (source, copy);
     }
 
     [Fact]
