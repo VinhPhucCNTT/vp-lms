@@ -32,6 +32,7 @@ export function SubmissionResults({ read, receipt, examples }: {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0 space-y-1">
           <h2 className="font-semibold">Submission result</h2>
+          {result?.compilerProfile && <p className="text-xs text-muted-foreground">{result.compilerProfile.name}</p>}
           {read.submissionId && <p className="break-all text-xs text-muted-foreground">Submission {read.submissionId} · Results apply to submitted source.</p>}
         </div>
         {canCheck && <Button type="button" variant="outline" size="sm" onClick={read.checkResult}>Check result</Button>}

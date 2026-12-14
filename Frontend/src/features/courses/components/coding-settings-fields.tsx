@@ -1,7 +1,7 @@
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { MarkdownContent } from "@/shared/components/markdown-content";
-import { codingDraftSchema, type CodingDraft } from "../api/coding-management-api";
+import { codingDraftSchema, codingLanguages, codingLanguageSchema, type CodingDraft } from "../api/coding-management-api";
 
 export const emptyCodingDraft: CodingDraft = { title: "", statement: "", constraints: null, difficulty: "Unspecified" };
 
@@ -9,6 +9,20 @@ export function CodingSettingsFields({ draft, onChange, prefix }: {
   draft: CodingDraft; onChange: (draft: CodingDraft) => void; prefix: string;
 }) {
   return <div className="space-y-4">
+    <fieldset className="space-y-2">
+      <legend className="text-sm font-medium">Languages</legend>
+      <div className="flex flex-wrap gap-4">
+        {codingLanguageSchema.options.map((language) => (
+          <label className="flex items-center gap-2 text-sm" key={language}>
+            <input type="checkbox" checked={(draft.languages ?? ["Python"]).includes(language)}
+              onChange={(event) => onChange({ ...draft, languages: codingLanguageSchema.options.filter((choice) =>
+                choice === language ? event.target.checked : (draft.languages ?? ["Python"]).includes(choice)) })} />
+            {codingLanguages[language]}
+          </label>
+        ))}
+      </div>
+      {draft.languages?.length === 0 && <p className="text-sm text-destructive">Select at least one language.</p>}
+    </fieldset>
     <label className="block space-y-1">Title
       <Input id={prefix + "-title"} required maxLength={200} value={draft.title}
         onChange={(event) => onChange({ ...draft, title: event.target.value })} />

@@ -1,6 +1,7 @@
 using System.Text;
 using Backend.Api.Core.Types;
 using Backend.Persistence.Entities.Content;
+using Backend.Persistence.Entities.Judge;
 using Backend.Persistence.Judge;
 
 namespace Backend.Api.Core.Common;
@@ -14,6 +15,16 @@ internal static class CodingAuthoring
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     internal sealed record Settings(string Title, string Statement, string? Constraints, ProblemDifficulty Difficulty);
+
+    internal static ProgrammingLanguage[]? NormalizeLanguages(string?[]? languages)
+    {
+        if (languages is null)
+            return [ProgrammingLanguage.Python];
+        if (languages.Length is < 1 or > 3 || languages.Distinct(StringComparer.Ordinal).Count() != languages.Length ||
+            languages.Any(language => language is not ("Python" or "C" or "Cpp")))
+            return null;
+        return languages.Select(language => Enum.Parse<ProgrammingLanguage>(language!)).Order().ToArray();
+    }
 
     internal static Settings? Normalize(CodingDraftRequest request)
     {
@@ -36,7 +47,7 @@ internal static class CodingAuthoring
             return "Enter a problem statement before publishing.";
         if (profileCount == 0 || problem.TimeLimitMs is < 1 or > TimeLimitMs ||
             problem.MemoryLimitMb is < 1 or > MemoryLimitMb)
-            return "Publication requires an eligible Python profile and supported execution limits.";
+            return "Publication requires a valid set of approved languages and supported execution limits.";
         if (!ValidCount(cases.Count) || cases.Any(test => !ValidCaseText(test.Input) || !ValidCaseText(test.ExpectedOutput)))
             return "The saved test cases exceed the supported limits.";
         if (!cases.Any(test => test.IsVisible) || !cases.Any(test => !test.IsVisible))

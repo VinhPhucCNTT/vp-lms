@@ -100,7 +100,7 @@ export function ModuleCodingCreation({ moduleId, courseId, token, open, disabled
 
   function create(event: FormEvent) {
     event.preventDefault();
-    if (pending) return;
+    if (pending || draft.languages?.length === 0) return;
     if (typeof crypto.randomUUID !== "function") {
       setError("Open the site on localhost or HTTPS to create a problem.");
       return;
@@ -148,7 +148,7 @@ export function ModuleCodingCreation({ moduleId, courseId, token, open, disabled
       aria-label="Create coding problem" onSubmit={create}>
       <fieldset className="space-y-4" disabled={disabled || busy || !!pending}>
         <CodingSettingsFields prefix="new-coding" draft={draft} onChange={setDraft} />
-        <Button type="submit">Create unpublished problem</Button>
+        <Button type="submit" disabled={draft.languages?.length === 0}>Create unpublished problem</Button>
       </fieldset>
       <Button type="button" variant="ghost" onClick={onClose}>Close coding problem form</Button>
     </form>

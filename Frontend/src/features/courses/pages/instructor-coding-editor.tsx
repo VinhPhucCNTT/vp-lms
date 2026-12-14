@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError, getBaseUrl } from "@/lib/api-client";
 import { getApiSession } from "@/lib/api-session";
-import { codingDraftSchema, codingManagementApi, type ManagedCoding } from "../api/coding-management-api";
+import { savedCodingDraft, codingManagementApi, type ManagedCoding } from "../api/coding-management-api";
 import { CodingSettingsFields } from "../components/coding-settings-fields";
 
 const pending = new Set<string>();
@@ -68,14 +68,14 @@ function ProblemForm({ initial, id, sessionId, scope, onCheck }: {
   initial: ManagedCoding; id: string; sessionId: string; scope: string; onCheck: () => void;
 }) {
   const [saved, setSaved] = useState(initial);
-  const [draft, setDraft] = useState(() => codingDraftSchema.parse(initial));
+  const [draft, setDraft] = useState(() => savedCodingDraft(initial));
   const [cases, setCases] = useState(initial.cases);
   const [pendingWrite, setPendingWrite] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [requireCheck, setRequireCheck] = useState(needsCheck.has(scope));
   const editable = !saved.isPublished && !saved.hasRetainedSubmissions;
-  const settingsDirty = JSON.stringify(draft) !== JSON.stringify(codingDraftSchema.parse(saved));
+  const settingsDirty = JSON.stringify(draft) !== JSON.stringify(savedCodingDraft(saved));
   const casesDirty = JSON.stringify(cases) !== JSON.stringify(saved.cases);
   const disabled = pendingWrite || requireCheck;
 
@@ -92,7 +92,7 @@ function ProblemForm({ initial, id, sessionId, scope, onCheck }: {
       needsCheck.delete(scope);
       if (getApiSession()?.id !== sessionId) return;
       setSaved(result);
-      if (kind === "settings") setDraft(codingDraftSchema.parse(result));
+      if (kind === "settings") setDraft(savedCodingDraft(result));
       if (kind === "cases") setCases(result.cases);
       setNotice(kind === "publication" ? (result.isPublished ? "Problem published." : "Problem unpublished.") :
         kind === "cases" ? "Test cases saved." : "Settings saved.");
@@ -131,14 +131,15 @@ function ProblemForm({ initial, id, sessionId, scope, onCheck }: {
     </div>}
     <section className="space-y-3 rounded-md border p-4" aria-label="Problem settings">
       <h2 className="font-semibold">Settings</h2>
-      <p className="text-sm">Profile {saved.profiles.map((profile) => profile.name).join(", ") || "Unavailable"} · {saved.timeLimitMs} ms · {saved.memoryLimitMb} MiB</p>
+      <p className="text-sm">{saved.timeLimitMs} ms · {saved.memoryLimitMb} MiB</p>
       <form onSubmit={(event) => {
         event.preventDefault();
+        if (draft.languages?.length === 0) return;
         void write("settings", () => codingManagementApi.edit(id, draft, saved.revision, sessionId));
       }}>
         <fieldset disabled={!editable || disabled} className="space-y-3">
           <CodingSettingsFields draft={draft} onChange={setDraft} prefix="coding" />
-          <Button type="submit" disabled={!settingsDirty}>Save settings</Button>
+          <Button type="submit" disabled={!settingsDirty || draft.languages?.length === 0}>Save settings</Button>
         </fieldset>
       </form>
     </section>

@@ -157,7 +157,7 @@ public sealed class LessonMigrationTests
         var compiler = await db.Compilers.SingleAsync(row => row.Id == profile.CompilerId);
         compiler.Version = "conflicting definition";
         await db.SaveChangesAsync();
-        Assert.Null(await ApprovedPythonProfile.ProvisionAsync(db, CancellationToken.None));
+        Assert.Null(await ApprovedCompilerProfile.ProvisionAsync(db, CancellationToken.None));
         Assert.Equal("conflicting definition", await db.Compilers.AsNoTracking().Where(row => row.Id == compiler.Id)
             .Select(row => row.Version).SingleAsync());
     }

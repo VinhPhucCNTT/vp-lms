@@ -13,6 +13,7 @@ using Xunit.Abstractions;
 namespace Backend.Api.Tests.Core;
 
 [Trait("Category", "ControlledDocker")]
+[Collection("Controlled Docker")]
 public sealed class ControlledPythonDockerTests(ITestOutputHelper output)
 {
     [ControlledDockerFact]
@@ -216,7 +217,7 @@ public sealed class ControlledPythonDockerTests(ITestOutputHelper output)
         }
     }
 
-    private sealed class TestLogger<T>(ITestOutputHelper output) : ILogger<T>
+    internal sealed class TestLogger<T>(ITestOutputHelper output) : ILogger<T>
     {
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => logLevel is >= LogLevel.Warning and < LogLevel.None;

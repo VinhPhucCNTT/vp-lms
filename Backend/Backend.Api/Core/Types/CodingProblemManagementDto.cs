@@ -1,7 +1,7 @@
 namespace Backend.Api.Core.Types;
 
 public sealed record CodingDraftRequest(Guid? CreationOperationId, string? Title, string? Statement,
-    string? Constraints, string? Difficulty, string? ExpectedRevision);
+    string? Constraints, string? Difficulty, string? ExpectedRevision, string?[]? Languages = null);
 public sealed record CodingCasesRequest(string? ExpectedRevision, CodingCaseInput?[]? Cases);
 public sealed record CodingCaseInput(string? Id, string? Input, string? ExpectedOutput, bool? IsVisible);
 public sealed record CodingPublicationRequest(bool? IsPublished, string? ExpectedRevision);

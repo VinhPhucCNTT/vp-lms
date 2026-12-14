@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using Backend.Api.Tests.Core;
 using Backend.Api.Core.Types;
 using Backend.Api.Services.Common;
 using Backend.Api.Services.Submissions;
@@ -26,6 +27,51 @@ public sealed class JudgeLifecyclePostgresTests(WorkspaceApiFactory api)
 {
     private static CancellationToken Ct => CancellationToken.None;
     private ProblemSubmissionLifecycle Lifecycle => new(api.DbFactory);
+
+    [Theory]
+    [InlineData(ProgrammingLanguage.C, JudgeExecutionKind.C17, false)]
+    [InlineData(ProgrammingLanguage.Cpp, JudgeExecutionKind.Cpp17, false)]
+    [InlineData(ProgrammingLanguage.Cpp, JudgeExecutionKind.Cpp17, true)]
+    public async Task CompiledClaimsAndDiagnosticsAreFencedAndAdmissionRemainsClosed(
+        ProgrammingLanguage language, JudgeExecutionKind executionKind, bool expire)
+    {
+        await using var fixture = await Fixture.CreateAsync(api);
+        var profile = await fixture.AddCompiledProfileAsync(language);
+        const string source = "int main(void) { return unknown; }";
+        var blocked = await fixture.Service(fixture.Workspace.Student).SubmitAsync(
+            fixture.First.ActivityId, profile.Id, source, Ct);
+        Assert.Equal("judge.execution_unavailable", blocked.Error?.Code);
+
+        await using var db = await api.OpenDbAsync();
+        Assert.False(await db.ProblemSubmissions.AnyAsync(row => row.ProblemId == fixture.First.Id));
+        var admission = Assert.IsType<JudgeAdmission>(await Lifecycle.AdmitAsync(db, fixture.Workspace.Student.Id,
+            fixture.First.Id, profile.Id, source, Ct));
+        var claim = Assert.IsType<JudgeClaim>(await Lifecycle.ClaimAsync(admission.SubmissionId, admission.DispatchToken, Ct));
+        Assert.Equal(executionKind, claim.ExecutionKind);
+        Assert.Equal(source, claim.SourceCode);
+        Assert.Equal(fixture.FirstCases.Length, claim.Cases.Count);
+        const string diagnostic = "source:1: error: unknown\u001b\u202e";
+        Assert.False(await Lifecycle.FinalizeAsync(admission.SubmissionId, Guid.NewGuid(),
+            SubmissionStatus.CompilationError, [], Ct, diagnostic));
+        Assert.False(await Lifecycle.FinalizeAsync(admission.SubmissionId, admission.DispatchToken,
+            SubmissionStatus.CompilationError, [new JudgeCaseOutcome(claim.Cases[0].Id, false)], Ct, diagnostic));
+        if (expire)
+            await fixture.ExpireAsync(admission);
+        Assert.Equal(!expire, await Lifecycle.FinalizeAsync(admission.SubmissionId, admission.DispatchToken,
+            SubmissionStatus.CompilationError, [], Ct, diagnostic));
+        Assert.False(await Lifecycle.FinalizeAsync(admission.SubmissionId, admission.DispatchToken,
+            SubmissionStatus.CompilationError, [], Ct, "late"));
+        var stored = await db.ProblemSubmissions.AsNoTracking().SingleAsync(row => row.Id == admission.SubmissionId);
+        Assert.Equal(expire ? SubmissionStatus.Running : SubmissionStatus.CompilationError, stored.Status);
+        Assert.Equal(expire ? null : "source:1: error: unknown", stored.CompileError);
+        Assert.All(await fixture.ResultsAsync(admission), result =>
+        {
+            Assert.Null(result.IsAccepted);
+            Assert.False(result.HasStudentDiagnostics);
+            Assert.Null(result.RuntimeOutput);
+            Assert.Null(result.RuntimeError);
+        });
+    }
 
     [Fact]
     public async Task ProcessorUsesGuardedClaimAndFinalizationWithoutADockerHost()
@@ -362,6 +408,7 @@ public sealed class JudgeLifecyclePostgresTests(WorkspaceApiFactory api)
         internal CompilerProfile SecondProfile { get; private set; } = null!;
         internal ProblemTestCase[] FirstCases { get; private set; } = [];
         private Compiler compiler = null!;
+        private long? createdCompiledCompiler;
 
         internal static async Task<Fixture> CreateAsync(WorkspaceApiFactory api)
         {
@@ -423,6 +470,21 @@ public sealed class JudgeLifecyclePostgresTests(WorkspaceApiFactory api)
             return new ProblemSubmissionService(api.DbFactory, new CurrentUserService(new CallerContext(context)), api.Sqids);
         }
 
+        internal async Task<CompilerProfile> AddCompiledProfileAsync(ProgrammingLanguage language)
+        {
+            await using var db = await api.OpenDbAsync();
+            var profile = CompiledJudgeTests.CompiledProfile(language);
+            profile.ProblemId = First.Id;
+            var existing = await db.Compilers.SingleOrDefaultAsync(row => row.Name == profile.Compiler.Name);
+            if (existing is not null)
+                profile.Compiler = existing;
+            db.CompilerProfiles.Add(profile);
+            await db.SaveChangesAsync();
+            if (existing is null)
+                createdCompiledCompiler = profile.CompilerId;
+            return profile;
+        }
+
         private sealed class CallerContext(HttpContext context) : IHttpContextAccessor
         {
             public HttpContext? HttpContext { get; set; } = context;
@@ -473,6 +535,8 @@ public sealed class JudgeLifecyclePostgresTests(WorkspaceApiFactory api)
             await Workspace.DisposeAsync();
             if (compiler?.Id > 0)
                 await db.Compilers.Where(row => row.Id == compiler.Id).ExecuteDeleteAsync();
+            if (createdCompiledCompiler is { } compiledId)
+                await db.Compilers.Where(row => row.Id == compiledId).ExecuteDeleteAsync();
         }
     }
 }

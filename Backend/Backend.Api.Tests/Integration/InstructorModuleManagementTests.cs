@@ -211,7 +211,7 @@ public sealed class InstructorModuleManagementTests(WorkspaceApiFactory api)
             SELECT pg_get_expr(i.indpred, i.indrelid) AS "Value"
             FROM pg_index i
             JOIN pg_class c ON c.oid = i.indexrelid
-            WHERE c.relname = 'ix_modules_course_id_creation_operation_id' AND i.indisunique
+            WHERE i.indrelid = 'modules'::regclass AND c.relname = 'ix_modules_course_id_creation_operation_id' AND i.indisunique
             """).SingleAsync();
         Assert.Equal("(creation_operation_id IS NOT NULL)", predicate);
         await db.CourseModules.Where(m => m.Id == data.DraftModule.Id).ExecuteUpdateAsync(set => set.SetProperty(m => m.OrderIndex, int.MaxValue));

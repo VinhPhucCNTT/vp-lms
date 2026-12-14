@@ -295,8 +295,11 @@ public sealed class PythonJudgeTests
         try
         {
             await File.WriteAllTextAsync(Path.Combine(root.FullName, owned), "intent");
+            var workspace = root.CreateSubdirectory($"run-{Guid.NewGuid():N}");
+            await File.WriteAllTextAsync(Path.Combine(workspace.FullName, TrustedCompilerProfiles.CppSourceFile), "source");
+            await File.WriteAllBytesAsync(Path.Combine(workspace.FullName, CompiledArtifact.FileName), [0x7f]);
             await runner.ReconcileAsync(root.FullName, CancellationToken.None);
-            Assert.False(File.Exists(Path.Combine(root.FullName, owned)));
+            Assert.Empty(root.EnumerateFileSystemInfos());
             Assert.Single(fake.Commands, args => args[0] == "rm");
             Assert.Equal(new[] { "rm", "--force", CleanupCli.Id }, fake.Commands.Single(args => args[0] == "rm"));
             Assert.Contains(fake.Commands, args => args.Contains($"id={CleanupCli.Id}"));

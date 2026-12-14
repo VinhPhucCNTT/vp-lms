@@ -2,6 +2,7 @@ using System.Data;
 using Backend.Api.Core.Authorization;
 using Backend.Api.Core.Types;
 using Backend.Api.Services.Common;
+using Backend.Api.Services.Judge;
 using Backend.Persistence.Data;
 using Backend.Persistence.Judge;
 using Microsoft.EntityFrameworkCore;
@@ -17,7 +18,7 @@ public interface ICodingProblemService
 public sealed class CodingProblemService(
     IDbContextFactory<AppDbContext> dbFactory,
     CurrentUserService currentUser,
-    SqidsEncoder<long> sqids) : ICodingProblemService
+    SqidsEncoder<long> sqids, IConfiguration? configuration = null, IJudgePublisher? publisher = null) : ICodingProblemService
 {
     public async Task<CodingProblemResponse?> GetAsync(long activityId, CancellationToken ct)
     {
@@ -56,6 +57,7 @@ public sealed class CodingProblemService(
             problem.ProblemStatementMarkdown, problem.ConstraintsMarkdown, problem.Difficulty.ToString(),
             problem.TimeLimitMs, problem.MemoryLimitMb,
             examples.Select(test => new ProblemTestCaseResponse(sqids.Encode(test.Id), test.Input, test.ExpectedOutput)).ToArray(),
-            profiles.Select(profile => new CompilerProfileResponse(sqids.Encode(profile.Id), profile.Name, profile.Language.ToString())).ToArray());
+            profiles.Select(profile => new CompilerProfileResponse(sqids.Encode(profile.Id), profile.Name, profile.Language.ToString())).ToArray(),
+            publisher is not null, publisher is not null && configuration?.GetValue<bool>("JudgeIntegration:NativeEnabled") == true);
     }
 }

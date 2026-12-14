@@ -25,6 +25,8 @@ export interface StudentCodingProblem {
   memoryLimitMb: number;
   examples: StudentProblemExample[];
   compilerProfiles: StudentCompilerProfile[];
+  executionEnabled?: boolean;
+  nativeExecutionEnabled?: boolean;
 }
 
 export function isSubmissionId(value: unknown): value is string {

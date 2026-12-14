@@ -22,7 +22,7 @@ public enum JudgePublicationOutcome { Confirmed, Failed, Ambiguous }
 public sealed record JudgeAdmission(long SubmissionId, Guid DispatchToken);
 public sealed record JudgePublicationState(long SubmissionId, SubmissionStatus Status, bool FailedWhileQueued);
 public sealed record JudgeClaim(long SubmissionId, string SourceCode, int TimeLimitMs, int MemoryLimitMb,
-    IReadOnlyList<JudgeClaimCase> Cases, int RunningSeconds = 45);
+    IReadOnlyList<JudgeClaimCase> Cases, int RunningSeconds = 45, JudgeExecutionKind ExecutionKind = JudgeExecutionKind.Python);
 public sealed record JudgeClaimCase(long Id, int Order, bool IsVisible, string Input, string ExpectedOutput);
 public sealed record JudgeCaseOutcome(long TestCaseId, bool Passed,
     bool HasStudentDiagnostics = false, string? Stdout = null, string? RuntimeDiagnostic = null);
@@ -37,6 +37,7 @@ public static class JudgeVerdict
             SubmissionStatus.Accepted => outcomes.Count == plannedCount && outcomes.All(outcome => outcome.Passed),
             SubmissionStatus.WrongAnswer or SubmissionStatus.RuntimeError or SubmissionStatus.TimeLimitExceeded =>
                 outcomes.Count == plannedCount && outcomes.Any(outcome => !outcome.Passed),
+            SubmissionStatus.CompilationError => outcomes.Count == 0,
             SubmissionStatus.SystemError => true,
             _ => false
         });

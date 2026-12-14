@@ -1,9 +1,12 @@
 import { z } from "zod";
 import { api } from "@/lib/api-client";
 
+export const codingLanguages = { Python: "Python 3", C: "C17", Cpp: "C++17" } as const;
+export const codingLanguageSchema = z.enum(["Python", "C", "Cpp"]);
 export const codingDraftSchema = z.object({
   title: z.string(), statement: z.string(), constraints: z.string().nullable(),
   difficulty: z.enum(["Unspecified", "Easy", "Medium", "Hard"]),
+  languages: z.array(codingLanguageSchema).optional(),
 });
 export const codingCreationSchema = codingDraftSchema.extend({ creationOperationId: z.string().uuid() });
 export type CodingDraft = z.infer<typeof codingDraftSchema>;
@@ -20,6 +23,12 @@ export type ManagedCoding = CodingDraft & {
   cases: CodingCase[]; publicationIssue: string | null;
 };
 type CodingPage = { pageNumber: number; pageSize: number; maxCount: number; data: CodingSummary[] };
+
+export function savedCodingDraft(problem: ManagedCoding) {
+  const languages = codingLanguageSchema.options.filter((language) =>
+    problem.profiles.some((profile) => profile.language === language));
+  return codingDraftSchema.parse({ ...problem, languages });
+}
 
 const root = "/api/coding-problems/instructor";
 const problem = (id: string) => root + "/" + encodeURIComponent(id);

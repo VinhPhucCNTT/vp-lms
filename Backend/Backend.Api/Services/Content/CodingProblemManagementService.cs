@@ -8,6 +8,7 @@ using Backend.Api.Services.Courses;
 using Backend.Persistence.Data;
 using Backend.Persistence.Entities.Content;
 using Backend.Persistence.Entities.Courses;
+using Backend.Persistence.Entities.Judge;
 using Backend.Persistence.Judge;
 using Microsoft.EntityFrameworkCore;
 using Sqids;
@@ -22,7 +23,8 @@ public sealed class CodingProblemManagementService(
     public async Task<Result<ManagedCodingProblem>> CreateAsync(long moduleId, CodingDraftRequest request, CancellationToken ct)
     {
         if (request.CreationOperationId is not { } operation || operation == Guid.Empty || request.ExpectedRevision is not null ||
-            CodingAuthoring.Normalize(request) is not { } settings)
+            CodingAuthoring.Normalize(request) is not { } settings ||
+            CodingAuthoring.NormalizeLanguages(request.Languages) is not { } languages)
             return Failure("invalid_settings", "Supply an operation UUID and valid problem settings.");
 
         await using var db = await factory.CreateDbContextAsync(ct);
@@ -31,8 +33,9 @@ public sealed class CodingProblemManagementService(
         if (!await OwnsModule(db, moduleId, ct))
             return Result.Failure<ManagedCodingProblem>(ResultError.NotFound);
 
-        var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-            new { Format = "coding:v1", Settings = settings })));
+        var historical = Fingerprint(new { Format = "coding:v1", Settings = settings });
+        var languageAware = Fingerprint(new { Format = "coding:v2", Settings = settings, Languages = languages });
+        var fingerprint = request.Languages is null ? historical : languageAware;
         var existing = await Reservation(db, moduleId, operation, ct);
         if (existing is not null)
         {
@@ -40,7 +43,9 @@ public sealed class CodingProblemManagementService(
             var saved = await ReadAsync(db, existing.Id, ct);
             if (saved is null)
                 return Result.Failure<ManagedCodingProblem>(Reserved, "This operation is reserved for an unavailable activity.");
-            return existing.CreationFingerprint == fingerprint ? Result.Success(saved) :
+            var matches = existing.CreationFingerprint == fingerprint || (languages is [ProgrammingLanguage.Python] &&
+                (existing.CreationFingerprint == historical || existing.CreationFingerprint == languageAware));
+            return matches ? Result.Success(saved) :
                 Failure("creation_conflict", "This operation was used with different settings.");
         }
 
@@ -48,10 +53,6 @@ public sealed class CodingProblemManagementService(
             .MaxAsync(row => (int?)row.OrderIndex, ct);
         if (last == int.MaxValue)
             return Failure("order_exhausted", "The module has no remaining activity positions.");
-        var profile = await ApprovedPythonProfile.ProvisionAsync(db, ct);
-        if (profile is null)
-            return Failure("profile_conflict", "The approved Python compiler is unavailable.");
-
         var activity = new CourseActivity
         {
             ModuleId = moduleId, Type = ActivityType.Problem, Title = settings.Title, OrderIndex = (last ?? -1) + 1,
@@ -60,10 +61,11 @@ public sealed class CodingProblemManagementService(
             {
                 ProblemStatementMarkdown = settings.Statement, ConstraintsMarkdown = settings.Constraints,
                 Difficulty = settings.Difficulty, FunctionSignature = "Read from stdin and write to stdout",
-                TimeLimitMs = CodingAuthoring.TimeLimitMs, MemoryLimitMb = CodingAuthoring.MemoryLimitMb,
-                Profiles = [profile]
+                TimeLimitMs = CodingAuthoring.TimeLimitMs, MemoryLimitMb = CodingAuthoring.MemoryLimitMb
             }
         };
+        if (await ConfigureLanguagesAsync(db, activity.Problem, languages, ct) is { } error)
+            return Result.Failure<ManagedCodingProblem>(error);
         db.CourseActivities.Add(activity);
         await db.SaveChangesAsync(ct);
         var result = await ReadAsync(db, activity.Id, ct);
@@ -112,8 +114,11 @@ public sealed class CodingProblemManagementService(
     public Task<Result<ManagedCodingProblem>> EditAsync(long activityId, CodingDraftRequest request, CancellationToken ct) =>
         MutateAsync(activityId, request.ExpectedRevision, true, async (db, activity, problem) =>
         {
-            if (request.CreationOperationId is not null || CodingAuthoring.Normalize(request) is not { } settings)
+            if (request.CreationOperationId is not null || CodingAuthoring.Normalize(request) is not { } settings ||
+                CodingAuthoring.NormalizeLanguages(request.Languages) is not { } languages)
                 return new("coding.invalid_settings", "Supply a title, valid Markdown, and a supported difficulty.");
+            if (request.Languages is not null && await ConfigureLanguagesAsync(db, problem, languages, ct) is { } error)
+                return error;
             // The activity timestamp is advanced separately, at PostgreSQL revision precision.
             await Owned(db).Where(row => row.Id == activity.Id).ExecuteUpdateAsync(
                 setters => setters.SetProperty(row => row.Title, settings.Title), ct);
@@ -238,9 +243,49 @@ public sealed class CodingProblemManagementService(
         db.ProblemTestCases.AsNoTracking().Where(test => test.ProblemId == problemId).OrderBy(test => test.OrderIndex)
             .Take(new JudgeLifecycleLimits().MaxTestCases + 1).ToArrayAsync(ct);
 
+    private static string Fingerprint<T>(T input) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(input)));
+
+    private static async Task<Error?> ConfigureLanguagesAsync(AppDbContext db, CodingProblem problem,
+        ProgrammingLanguage[] languages, CancellationToken ct)
+    {
+        var retained = new HashSet<ProgrammingLanguage>();
+        if (problem.Id != 0)
+        {
+            var eligible = await db.CompilerProfiles.Where(TrustedCompilerProfiles.Eligible)
+                .Where(profile => profile.ProblemId == problem.Id).Select(profile => profile.Id).ToArrayAsync(ct);
+            var current = await db.CompilerProfiles.AsTracking().Include(profile => profile.Compiler)
+                .Where(profile => profile.ProblemId == problem.Id).OrderBy(profile => profile.Id).ToArrayAsync(ct);
+            foreach (var profile in current)
+            {
+                var language = profile.Compiler.Language;
+                if (eligible.Contains(profile.Id) && languages.Contains(language) && retained.Add(language))
+                    continue;
+                profile.IsDeleted = true;
+                profile.DeletedAt = DateTime.UtcNow;
+            }
+        }
+        foreach (var language in languages.Where(language => !retained.Contains(language)))
+        {
+            var profile = await ApprovedCompilerProfile.ProvisionAsync(db, ct, language);
+            if (profile is null)
+                return new("coding.profile_conflict", "An approved compiler is unavailable.");
+            problem.Profiles.Add(profile);
+        }
+        return null;
+    }
+
+    private static async Task<int> ValidProfileCountAsync(AppDbContext db, long problemId, CancellationToken ct)
+    {
+        var profiles = db.CompilerProfiles.Where(profile => profile.ProblemId == problemId);
+        var eligible = await profiles.Where(TrustedCompilerProfiles.Eligible)
+            .Select(profile => profile.Compiler.Language).ToArrayAsync(ct);
+        return eligible.Length == eligible.Distinct().Count() && eligible.Length == await profiles.CountAsync(ct)
+            ? eligible.Length : 0;
+    }
+
     private static async Task<string?> PublicationIssueAsync(AppDbContext db, CodingProblem problem, CancellationToken ct) =>
         CodingAuthoring.PublicationIssue(problem, await CasesAsync(db, problem.Id, ct),
-            await db.CompilerProfiles.Where(TrustedCompilerProfiles.Eligible).CountAsync(row => row.ProblemId == problem.Id, ct));
+            await ValidProfileCountAsync(db, problem.Id, ct));
 
     private async Task<ManagedCodingProblem?> ReadAsync(AppDbContext db, long activityId, CancellationToken ct)
     {
@@ -251,7 +296,8 @@ public sealed class CodingProblemManagementService(
             return null;
         var cases = await CasesAsync(db, problem.Id, ct);
         var profiles = await db.CompilerProfiles.Where(TrustedCompilerProfiles.Eligible)
-            .Where(profile => profile.ProblemId == problem.Id).OrderBy(profile => profile.Id)
+            .Where(profile => profile.ProblemId == problem.Id)
+            .OrderBy(profile => profile.Id)
             .Select(profile => new { profile.Id, profile.Name, profile.Compiler.Language }).ToArrayAsync(ct);
         return new(sqids.Encode(row.Id), sqids.Encode(row.Module.CourseId), sqids.Encode(row.ModuleId), row.Title,
             problem.ProblemStatementMarkdown, problem.ConstraintsMarkdown, problem.Difficulty.ToString(),
@@ -259,7 +305,7 @@ public sealed class CodingProblemManagementService(
             row.Module.IsPublished && row.Module.Course.IsPublished, AssessmentManagementService.RevisionOf(row),
             profiles.Select(profile => new CompilerProfileResponse(sqids.Encode(profile.Id), profile.Name, profile.Language.ToString())).ToArray(),
             cases.Select(test => new ManagedCodingCase(sqids.Encode(test.Id), test.Input, test.ExpectedOutput, test.IsVisible)).ToArray(),
-            CodingAuthoring.PublicationIssue(problem, cases, profiles.Length));
+            CodingAuthoring.PublicationIssue(problem, cases, await ValidProfileCountAsync(db, problem.Id, ct)));
     }
 
     private static Result<ManagedCodingProblem> Failure(string code, string message) =>

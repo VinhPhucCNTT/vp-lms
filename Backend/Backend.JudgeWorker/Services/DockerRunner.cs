@@ -11,6 +11,9 @@ namespace Backend.JudgeWorker.Services;
 internal interface IDockerRunner
 {
     Task<IPythonWorkspace> OpenAsync(string source, CancellationToken ct);
+    Task<IPythonWorkspace> OpenAsync(string source, JudgeExecutionKind kind, CancellationToken ct) =>
+        kind == JudgeExecutionKind.Python ? OpenAsync(source, ct) :
+            throw new JudgeInfrastructureException("Compiled execution is unavailable.");
 }
 
 internal interface IPythonWorkspace : IAsyncDisposable
@@ -33,9 +36,13 @@ internal sealed class DockerRunner(IOptions<JudgeOptions> settings, ILogger<Dock
     internal DockerRunner(IOptions<JudgeOptions> settings, ILogger<DockerRunner> logger, IDockerCli cli) : this(settings, logger)
         => this.cli = cli;
 
-    public async Task<IPythonWorkspace> OpenAsync(string source, CancellationToken ct)
+    public Task<IPythonWorkspace> OpenAsync(string source, CancellationToken ct) =>
+        OpenAsync(source, JudgeExecutionKind.Python, ct);
+
+    public async Task<IPythonWorkspace> OpenAsync(string source, JudgeExecutionKind kind, CancellationToken ct)
     {
         if (!OperatingSystem.IsLinux() || !options.ValidHostConfiguration || IsQuarantined ||
+            !Enum.IsDefined(kind) || (kind != JudgeExecutionKind.Python && !options.CompiledEnabled) ||
             JudgeSource.Validate(source) != JudgeSourceValidation.Valid)
             throw new JudgeInfrastructureException("host-configuration: The dedicated Linux judge host is unavailable or quarantined.");
 
@@ -65,14 +72,40 @@ internal sealed class DockerRunner(IOptions<JudgeOptions> settings, ILogger<Dock
             stage = "image-preflight";
             DockerIsolation.VerifyImage(await RequiredAsync(
                 ["image", "inspect", "--format", "{{json .}}", options.PythonImageId], ct), options.PythonImageId);
+            if (options.CompiledEnabled)
+            {
+                foreach (var compiled in new[] { new CompiledContainer(JudgeExecutionKind.C17, true),
+                             new CompiledContainer(JudgeExecutionKind.C17, false) })
+                {
+                    var image = compiled.Image(options);
+                    DockerIsolation.VerifyImage(await RequiredAsync(["image", "inspect", "--format", "{{json .}}", image], ct),
+                        image, compiled);
+                }
+            }
 
             stage = "source-preparation";
             workspace = Path.Combine(root, $"run-{Guid.NewGuid():N}");
             Directory.CreateDirectory(workspace, WorkspaceMode);
-            var sourceFile = Path.Combine(workspace, TrustedCompilerProfiles.PythonSourceFile);
+            var sourceFile = Path.Combine(workspace, kind == JudgeExecutionKind.Python ? TrustedCompilerProfiles.PythonSourceFile :
+                CompiledContainer.SourceName(kind));
             await File.WriteAllTextAsync(sourceFile, source, new UTF8Encoding(false), ct);
             File.SetUnixFileMode(sourceFile, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
-            return new Workspace(this, root, workspace, sourceFile, hostLock);
+            if (kind == JudgeExecutionKind.Python)
+                return new Workspace(this, root, workspace, sourceFile, hostLock, null);
+
+            stage = "compilation";
+            var bytes = await CompileAsync(root, sourceFile, kind, ct);
+            stage = "artifact-write";
+            var artifact = Path.Combine(workspace, CompiledArtifact.FileName);
+            await using (var file = new FileStream(artifact, new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None,
+                Options = FileOptions.Asynchronous, UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+            }))
+                await file.WriteAsync(bytes, ct);
+            File.SetUnixFileMode(artifact, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead |
+                UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
+            return new Workspace(this, root, workspace, artifact, hostLock, new CompiledContainer(kind, false));
         }
         catch (Exception error)
         {
@@ -83,21 +116,78 @@ internal sealed class DockerRunner(IOptions<JudgeOptions> settings, ILogger<Dock
             }
             catch
             {
-                Quarantine("Python judge workspace cleanup failed.");
+                Quarantine("Judge workspace cleanup failed.");
+                throw new JudgeInfrastructureException("Workspace cleanup failed.");
             }
             finally
             {
                 hostLock?.Dispose();
             }
+            if (error is JudgeCompilationException && !ct.IsCancellationRequested)
+                throw;
             throw new JudgeInfrastructureException($"{stage}: {SafeReason(error)}");
         }
     }
 
     internal async Task<PythonCaseResult> RunCaseAsync(string root, string sourceFile, string input, int memoryMb,
-        TimeSpan programLimit, CancellationToken job)
+        TimeSpan programLimit, CancellationToken job, CompiledContainer? compiled = null)
+    {
+        var (result, cleanupUnconfirmed) = await RunContainerAsync(root, sourceFile, memoryMb, compiled,
+            new PythonCaseResult(PythonCaseStatus.InfrastructureError), async (id, startup) =>
+            {
+                var verdict = compiled is null
+                    ? await cli.AttachAsync(id, input, programLimit, options.StdoutBytes, options.StderrBytes, startup, job)
+                    : await cli.AttachNativeAsync(id, input, programLimit, options.StdoutBytes, options.StderrBytes, startup, job);
+                if (verdict.Status == PythonCaseStatus.Exited)
+                    await VerifyExitAsync(id, verdict.ExitCode, job, false);
+                return verdict;
+            }, job);
+        return result with { CleanupUnconfirmed = cleanupUnconfirmed };
+    }
+
+    private async Task<ReadOnlyMemory<byte>> CompileAsync(string root, string sourceFile, JudgeExecutionKind kind,
+        CancellationToken job)
+    {
+        var (result, cleanupUnconfirmed) = await RunContainerAsync<(CompilerReply Reply, bool Oom)?>(root, sourceFile,
+            JudgeOptions.CompileMemoryMb, new CompiledContainer(kind, true), null, async (id, startup) =>
+            {
+                var reply = await cli.CompileAsync(id, startup, job);
+                var oom = reply.Status == CompilerTransportStatus.Exited &&
+                    await VerifyExitAsync(id, reply.ExitCode, job, true);
+                return (reply, oom);
+            }, job);
+        job.ThrowIfCancellationRequested();
+        if (cleanupUnconfirmed || result is null)
+            throw new JudgeInfrastructureException("Compiler operation or cleanup could not be confirmed.");
+        return ReadCompilation(result.Value.Reply, result.Value.Oom);
+    }
+
+    internal static ReadOnlyMemory<byte> ReadCompilation(CompilerReply reply, bool oom)
+    {
+        if (reply.Status == CompilerTransportStatus.TimedOut)
+            throw new JudgeCompilationException("Compilation exceeded its time limit.");
+        if (reply.Status == CompilerTransportStatus.DiagnosticLimit)
+            throw new JudgeCompilationException("Compilation exceeded its diagnostic output limit.");
+        if (reply.ArtifactFrame is null || (reply.ExitCode != 0 && reply.ArtifactFrame.Length != 0))
+            throw new JudgeInfrastructureException("Compiler returned an invalid artifact transfer.");
+        if (oom || reply.ExitCode == 44)
+            throw new JudgeCompilationException("Compilation exceeded its memory limit.");
+        if (reply.ExitCode == 41)
+            throw new JudgeCompilationException("Compilation exceeded its file size limit.");
+        if (reply.ExitCode == 40)
+            throw new JudgeCompilationException(JudgeStudentDiagnostics.Sanitize(reply.Diagnostic) is { Length: > 0 } diagnostic
+                ? diagnostic : "The program could not be compiled.");
+        if (reply.ExitCode != 0)
+            throw new JudgeInfrastructureException("The compiler did not complete with a recognized status.");
+        return CompiledArtifact.Read(reply.ArtifactFrame);
+    }
+
+    private async Task<(T Result, bool CleanupUnconfirmed)> RunContainerAsync<T>(string root, string mountedFile,
+        int memoryMb, CompiledContainer? compiled, T failure, Func<string, CancellationToken, Task<T>> attach,
+        CancellationToken job)
     {
         if (IsQuarantined)
-            return new PythonCaseResult(PythonCaseStatus.InfrastructureError);
+            return (failure, true);
 
         job.ThrowIfCancellationRequested();
         var name = $"vp-lms-python-{options.InstallationId:N}-{Guid.NewGuid():N}";
@@ -109,34 +199,29 @@ internal sealed class DockerRunner(IOptions<JudgeOptions> settings, ILogger<Dock
         }
 
         string? id = null;
-        var verdict = new PythonCaseResult(PythonCaseStatus.InfrastructureError);
+        var verdict = failure;
+        var cleanupUnconfirmed = false;
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(job);
         startup.CancelAfter(options.StartupMilliseconds);
         var stage = "container-create";
         try
         {
-            var created = await cli.RunAsync(DockerIsolation.CreateArguments(options, name, sourceFile, memoryMb), startup.Token);
+            var created = await cli.RunAsync(DockerIsolation.CreateArguments(options, name, mountedFile, memoryMb, compiled), startup.Token);
             if (created.ExitCode == 0 && ContainerId.IsMatch(created.Stdout.Trim()))
             {
                 id = created.Stdout.Trim();
                 stage = "container-inspect";
                 var config = await RequiredAsync(["container", "inspect", "--format", "{{json .}}", id], startup.Token);
-                DockerIsolation.VerifyContainer(config, options, name, sourceFile, memoryMb);
+                DockerIsolation.VerifyContainer(config, options, name, mountedFile, memoryMb, compiled);
                 stage = "container-attach";
-                verdict = await cli.AttachAsync(id, input, programLimit, options.StdoutBytes, options.StderrBytes, startup.Token, job);
-                if (verdict.Status == PythonCaseStatus.Exited)
-                {
-                    stage = "container-exit-check";
-                    await VerifyExitAsync(id, verdict.ExitCode, job);
-                }
+                verdict = await attach(id, startup.Token);
             }
             else
                 throw new JudgeInfrastructureException("Docker did not confirm creation with a container ID.");
         }
         catch (Exception error)
         {
-            logger.LogWarning("Python judge case stopped at {Stage} for {ContainerName}. Reason {Reason}", stage, name, SafeReason(error));
-            verdict = new PythonCaseResult(PythonCaseStatus.InfrastructureError);
+            logger.LogWarning("Judge container stopped at {Stage} for {ContainerName}. Reason {Reason}", stage, name, SafeReason(error));
         }
         finally
         {
@@ -158,14 +243,14 @@ internal sealed class DockerRunner(IOptions<JudgeOptions> settings, ILogger<Dock
             }
             catch
             {
-                Quarantine("Python judge container cleanup could not be confirmed.");
-                verdict = verdict with { CleanupUnconfirmed = true };
+                Quarantine("Judge container cleanup could not be confirmed.");
+                cleanupUnconfirmed = true;
             }
         }
-        return verdict;
+        return (verdict, cleanupUnconfirmed);
     }
 
-    private async Task VerifyExitAsync(string id, int exitCode, CancellationToken ct)
+    private async Task<bool> VerifyExitAsync(string id, int exitCode, CancellationToken ct, bool compiler)
     {
         var json = await RequiredAsync(["container", "inspect", "--format", "{{json .State}}", id], ct);
         using var doc = JsonDocument.Parse(json);
@@ -173,7 +258,8 @@ internal sealed class DockerRunner(IOptions<JudgeOptions> settings, ILogger<Dock
         if (state.GetProperty("Status").GetString() != "exited" ||
             state.GetProperty("ExitCode").GetInt32() != exitCode ||
             !string.IsNullOrEmpty(state.GetProperty("Error").GetString()))
-            throw new JudgeInfrastructureException("Docker did not confirm the Python program exit.");
+            throw new JudgeInfrastructureException("Docker did not confirm the container exit.");
+        return compiler && state.GetProperty("OOMKilled").GetBoolean();
     }
 
     internal async Task ReconcileAsync(string root, CancellationToken ct)
@@ -251,9 +337,9 @@ internal sealed class DockerRunner(IOptions<JudgeOptions> settings, ILogger<Dock
     private static void DeleteWorkspace(string workspace)
     {
         EnsureRealDirectory(workspace);
-        var source = Path.Combine(workspace, TrustedCompilerProfiles.PythonSourceFile);
-        if (File.Exists(source))
-            File.Delete(source);
+        foreach (var name in new[] { TrustedCompilerProfiles.PythonSourceFile, TrustedCompilerProfiles.CSourceFile,
+                     TrustedCompilerProfiles.CppSourceFile, CompiledArtifact.FileName })
+            File.Delete(Path.Combine(workspace, name));
         Directory.Delete(workspace);
     }
 
@@ -284,10 +370,11 @@ internal sealed class DockerRunner(IOptions<JudgeOptions> settings, ILogger<Dock
     private static string SafeReason(Exception error) =>
         error is JudgeInfrastructureException ? error.Message : error.GetType().Name;
 
-    private sealed class Workspace(DockerRunner owner, string root, string directory, string source, FileStream hostLock) : IPythonWorkspace
+    private sealed class Workspace(DockerRunner owner, string root, string directory, string mountedFile,
+        FileStream hostLock, CompiledContainer? compiled) : IPythonWorkspace
     {
         public Task<PythonCaseResult> RunAsync(string input, int memoryMb, TimeSpan programLimit, CancellationToken ct) =>
-            owner.RunCaseAsync(root, source, input, memoryMb, programLimit, ct);
+            owner.RunCaseAsync(root, mountedFile, input, memoryMb, programLimit, ct, compiled);
 
         public ValueTask DisposeAsync()
         {
@@ -297,8 +384,8 @@ internal sealed class DockerRunner(IOptions<JudgeOptions> settings, ILogger<Dock
             }
             catch
             {
-                owner.Quarantine("Python judge workspace cleanup failed.");
-                throw new JudgeInfrastructureException("Python judge workspace cleanup failed.");
+                owner.Quarantine("Judge workspace cleanup failed.");
+                throw new JudgeInfrastructureException("Judge workspace cleanup failed.");
             }
             finally
             {

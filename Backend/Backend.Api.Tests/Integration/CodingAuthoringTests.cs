@@ -11,6 +11,7 @@ using Backend.Persistence.Entities.Courses;
 using Backend.Persistence.Entities.Judge;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using static Backend.Api.Tests.Integration.InstructorCourseManagementTests;
 using static Backend.Api.Tests.Integration.InstructorModuleManagementTests;
 
@@ -50,6 +51,8 @@ public sealed class CodingAuthoringTests(WorkspaceApiFactory api)
         var rows = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => ReadAsync<ManagedCodingProblem>(
             JsonAsync(owner, HttpMethod.Post, create, csrf, request))));
         Assert.Equal(rows[0].Id, rows[1].Id);
+        Assert.Equal(rows[0].Id, (await ReadAsync<ManagedCodingProblem>(
+            JsonAsync(owner, HttpMethod.Post, create, csrf, request with { Languages = ["Python"] }))).Id);
         Assert.False(rows[0].IsPublished);
         Assert.Equal("Python 3", Assert.Single(rows[0].Profiles).Name);
         Assert.Equal((1000, 128), (rows[0].TimeLimitMs, rows[0].MemoryLimitMb));
@@ -67,6 +70,93 @@ public sealed class CodingAuthoringTests(WorkspaceApiFactory api)
         Assert.Equal(31, activities.Data[^1].OrderIndex);
         var moduleRows = await ReadAsync<PaginatedResponse<ManagedModuleResponse>>(owner.GetAsync(modules));
         Assert.Equal(activities.MaxCount, Assert.Single(moduleRows.Data, item => item.Id == module).ActivityCount);
+    }
+
+    [Fact]
+    public async Task NativeLanguagesUseTrustedProfilesAndAuthorizedCompilationFeedback()
+    {
+        await using var data = new WorkspaceData(api);
+        await data.SeedAsync();
+        using var owner = await data.LoginAsync(data.Owner);
+        using var student = await data.LoginAsync(data.Student);
+        using var other = await data.LoginAsync(data.Unenrolled);
+        var csrf = await CsrfAsync(owner);
+        var create = $"/api/module/instructor/{api.Encode(data.MainModule.Id)}/coding-problems";
+        var request = Draft() with { Languages = ["Cpp", "Python", "C"] };
+        foreach (var invalid in new string?[][] { [], ["C", "C"], ["Java"], [null] })
+            await ExpectAsync(JsonAsync(owner, HttpMethod.Post, create, csrf, request with { Languages = invalid }),
+                HttpStatusCode.BadRequest);
+        var created = await ReadAsync<ManagedCodingProblem>(JsonAsync(owner, HttpMethod.Post, create, csrf, request));
+        var retry = await ReadAsync<ManagedCodingProblem>(JsonAsync(owner, HttpMethod.Post, create, csrf,
+            request with { Languages = ["C", "Cpp", "Python"] }));
+        Assert.Equal(created.Id, retry.Id);
+        await ExpectAsync(JsonAsync(owner, HttpMethod.Post, create, csrf, request with { Languages = null }),
+            HttpStatusCode.Conflict);
+        var path = Root + "/" + created.Id;
+        var edit = request with { CreationOperationId = null, ExpectedRevision = created.Revision, Languages = ["Cpp", "C"] };
+        var changed = await ReadAsync<ManagedCodingProblem>(JsonAsync(owner, HttpMethod.Put, path, csrf, edit));
+        Assert.Equal(new[] { "C", "Cpp" }, changed.Profiles.Select(profile => profile.Language));
+        Assert.Equal(created.Profiles[0].Id, changed.Profiles[0].Id);
+        var published = await Publish(owner, csrf, await Save(owner, csrf, changed, Visible, Hidden), true);
+        var detail = await ReadAsync<CodingProblemResponse>(student.GetAsync("/api/coding-problems/" + published.Id));
+        Assert.Equal(published.Profiles, detail.CompilerProfiles);
+        Assert.False(detail.ExecutionEnabled);
+        var studentCsrf = await CsrfAsync(student);
+        var profile = published.Profiles[0];
+        var submit = "/api/coding-submissions/" + published.Id;
+        await ExpectAsync(JsonAsync(student, HttpMethod.Post, submit, null,
+            new ProblemSubmissionRequest(profile.Id, "int main(void) { return 0; }")), HttpStatusCode.BadRequest);
+        await ExpectAsync(JsonAsync(student, HttpMethod.Post, submit, studentCsrf,
+            new ProblemSubmissionRequest(profile.Id, "int main(void) { return 0; }")), HttpStatusCode.ServiceUnavailable);
+        var second = await ReadAsync<ManagedCodingProblem>(JsonAsync(owner, HttpMethod.Post, create, csrf,
+            Draft() with { Languages = ["C"] }));
+        await ExpectAsync(JsonAsync(student, HttpMethod.Post, submit, studentCsrf,
+            new ProblemSubmissionRequest(second.Profiles[0].Id, "int main(void) { return 0; }")), HttpStatusCode.BadRequest);
+
+        var activityId = Assert.Single(api.Sqids.Decode(published.Id));
+        var profileId = Assert.Single(api.Sqids.Decode(profile.Id));
+        await using var db = await api.OpenDbAsync();
+        db.Enrollments.Add(new() { CourseId = data.Course.Id, UserId = data.Unenrolled.Id });
+        await db.SaveChangesAsync();
+        var problemId = await db.CodingProblems.Where(problem => problem.ActivityId == activityId)
+            .Select(problem => problem.Id).SingleAsync();
+        Assert.False(await db.ProblemSubmissions.AnyAsync(row => row.ProblemId == problemId));
+        var identity = new HttpContextAccessor { HttpContext = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, data.Student.Id.ToString())]))
+        } };
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["JudgeIntegration:NativeEnabled"] = "true" }).Build();
+        var admissions = new ProblemSubmissionService(api.DbFactory, new CurrentUserService(identity), api.Sqids, configuration: configuration);
+        var admitted = Assert.IsType<Backend.Persistence.Judge.JudgeAdmission>(
+            (await admissions.AdmitAsync(activityId, profileId, "int main(void) { return typo; }", default)).Value);
+        var lifecycle = new Backend.Persistence.Judge.ProblemSubmissionLifecycle(api.DbFactory);
+        Assert.NotNull(await lifecycle.ClaimAsync(admitted.SubmissionId, admitted.DispatchToken, default));
+        Assert.True(await lifecycle.FinalizeAsync(admitted.SubmissionId, admitted.DispatchToken,
+            SubmissionStatus.CompilationError, [], default, "error: typo\u001b"));
+        var receipt = submit + "/" + api.Encode(admitted.SubmissionId);
+        var result = await ReadAsync<ProblemSubmissionResponse>(student.GetAsync(receipt));
+        Assert.Equal("CompilationError", result.Status);
+        Assert.Equal(profile, result.CompilerProfile);
+        Assert.Equal("error: typo", result.Diagnostic);
+        Assert.Equal("Unevaluated", Assert.Single(result.HiddenResults).Outcome);
+        await ExpectAsync(other.GetAsync(receipt), HttpStatusCode.NotFound);
+        var legacy = new ProblemSubmission
+        {
+            ProblemId = problemId, ProfileId = profileId, UserId = data.Student.Id,
+            SubmittedCode = "legacy source", Status = SubmissionStatus.CompilationError, CompileError = "private legacy detail"
+        };
+        db.ProblemSubmissions.Add(legacy);
+        await db.SaveChangesAsync();
+        Assert.Equal("The program could not be compiled.", (await ReadAsync<ProblemSubmissionResponse>(
+            student.GetAsync(submit + "/" + api.Encode(legacy.Id)))).Diagnostic);
+        var withdrawn = await Publish(owner, csrf, published, false);
+        await db.ProblemSubmissions.Where(row => row.Id == admitted.SubmissionId).ExecuteUpdateAsync(set => set
+            .SetProperty(row => row.IsDeleted, true));
+        await ExpectAsync(JsonAsync(owner, HttpMethod.Put, path, csrf, edit with
+        {
+            ExpectedRevision = withdrawn.Revision, Languages = ["Python"]
+        }), HttpStatusCode.Conflict);
     }
 
     [Fact]
@@ -136,22 +226,30 @@ public sealed class CodingAuthoringTests(WorkspaceApiFactory api)
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AdmissionAndWithdrawalHonorBothLockOrders(bool admissionFirst)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task AdmissionAndWithdrawalHonorBothLockOrders(bool admissionFirst, bool native)
     {
         await using var data = new WorkspaceData(api);
         await data.SeedAsync();
         using var owner = await data.LoginAsync(data.Owner);
         var csrf = await CsrfAsync(owner);
-        var published = await Publish(owner, csrf, await Save(owner, csrf, await Create(owner, csrf, data), Visible, Hidden), true);
+        var drafted = await ReadAsync<ManagedCodingProblem>(JsonAsync(owner, HttpMethod.Post,
+            $"/api/module/instructor/{api.Encode(data.MainModule.Id)}/coding-problems", csrf,
+            Draft() with { Languages = native ? ["C"] : null }));
+        var published = await Publish(owner, csrf, await Save(owner, csrf, drafted, Visible, Hidden), true);
         var activityId = Assert.Single(api.Sqids.Decode(published.Id));
         var profileId = Assert.Single(api.Sqids.Decode(published.Profiles[0].Id));
         var studentHttp = new HttpContextAccessor { HttpContext = new DefaultHttpContext
         {
             User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, data.Student.Id.ToString())]))
         } };
-        var admissions = new ProblemSubmissionService(api.DbFactory, new CurrentUserService(studentHttp), api.Sqids);
+        var config = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["JudgeIntegration:NativeEnabled"] = "true" }).Build();
+        var admissions = new ProblemSubmissionService(api.DbFactory, new CurrentUserService(studentHttp), api.Sqids, configuration: config);
+        var source = native ? "int main(void) { return 0; }" : "print(1)";
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var ct = deadline.Token;
         await using var gate = await api.OpenDbAsync();
@@ -159,7 +257,7 @@ public sealed class CodingAuthoringTests(WorkspaceApiFactory api)
         if (admissionFirst)
         {
             await gate.Database.ExecuteSqlRawAsync("LOCK TABLE problem_submissions IN SHARE MODE", ct);
-            var admitted = admissions.AdmitAsync(activityId, profileId, "print(1)", ct);
+            var admitted = admissions.AdmitAsync(activityId, profileId, source, ct);
             await WaitForBlockedLock(gate, "relation", ct);
             var withdrawal = Publish(owner, csrf, published, false);
             await WaitForAdvisoryWaiter(gate, activityId, ct);
@@ -170,11 +268,15 @@ public sealed class CodingAuthoringTests(WorkspaceApiFactory api)
             Assert.True(after.HasRetainedSubmissions);
             await ExpectAsync(JsonAsync(owner, HttpMethod.Put, Root + "/" + published.Id + "/test-cases", csrf,
                 new CodingCasesRequest(after.Revision, [])), HttpStatusCode.Conflict);
+            await ExpectAsync(JsonAsync(owner, HttpMethod.Put, Root + "/" + published.Id, csrf, Draft() with
+            {
+                CreationOperationId = null, ExpectedRevision = after.Revision, Languages = ["Cpp"]
+            }), HttpStatusCode.Conflict);
             return;
         }
 
         await CodingProblemLock.AcquireAsync(gate, activityId, shared: false, ct);
-        var admission = admissions.AdmitAsync(activityId, profileId, "print(1)", ct);
+        var admission = admissions.AdmitAsync(activityId, profileId, source, ct);
         await WaitForBlockedLock(gate, "advisory", ct);
         await gate.CourseActivities.Where(row => row.Id == activityId).ExecuteUpdateAsync(
             setters => setters.SetProperty(row => row.IsPublished, false), ct);

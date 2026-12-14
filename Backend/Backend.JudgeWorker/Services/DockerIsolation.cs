@@ -1,8 +1,25 @@
 using System.Text.Json;
 using Backend.JudgeWorker.Configuration;
 using Backend.JudgeWorker.Types;
+using Backend.Persistence.Judge;
 
 namespace Backend.JudgeWorker.Services;
+
+internal sealed record CompiledContainer(JudgeExecutionKind Kind, bool Compile)
+{
+    internal const string RecipeLabel = "org.vp-lms.native-judge.recipe";
+    internal static string SourceName(JudgeExecutionKind kind) => kind switch
+    {
+        JudgeExecutionKind.C17 => TrustedCompilerProfiles.CSourceFile,
+        JudgeExecutionKind.Cpp17 => TrustedCompilerProfiles.CppSourceFile,
+        _ => throw new JudgeInfrastructureException("Unsupported compiled execution kind.")
+    };
+    internal string Mount => Compile ? $"/submission/{SourceName(Kind)}" : TrustedCompilerProfiles.CompiledRunCommand;
+    internal string Recipe => Compile ? "restricted-gcc-v3" : "restricted-native-v3";
+    internal string Image(JudgeOptions options) => Compile ? options.CompileImageId : options.NativeRuntimeImageId;
+    internal string[] Arguments(string memoryBytes) =>
+        ["-I", "-B", "-u", "/usr/local/libexec/vp-lms-native.py", memoryBytes, Compile ? SourceName(Kind) : "run"];
+}
 
 internal static class DockerIsolation
 {
@@ -14,19 +31,26 @@ internal static class DockerIsolation
     internal const string Scratch = "rw,noexec,nosuid,nodev,size=16m,mode=1777";
     internal const string DockerProfile = "docker-default";
     internal const string Interpreter = "/usr/local/bin/python3";
-    private static string[] InterpreterArguments(int memoryMb) => ["-I", "-B", "-u", "/usr/local/libexec/vp-lms-judge.py",
-        (memoryMb * 1024L * 1024).ToString(System.Globalization.CultureInfo.InvariantCulture)];
+    private static string[] InterpreterArguments(int memoryMb, CompiledContainer? compiled)
+    {
+        var bytes = (memoryMb * 1024L * 1024).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return compiled?.Arguments(bytes) ?? ["-I", "-B", "-u", "/usr/local/libexec/vp-lms-judge.py", bytes];
+    }
 
-    internal static string[] CreateArguments(JudgeOptions options, string name, string sourceFile, int memoryMb) =>
+    internal static string[] CreateArguments(JudgeOptions options, string name, string sourceFile, int memoryMb,
+        CompiledContainer? compiled = null) =>
     [
         "create", "--pull=never", "--interactive", "--name", name, "--label", $"{Label}={options.InstallationId:N}",
-        "--platform=linux", "--user", User, "--network=none", "--read-only", "--cap-drop=ALL",
+        compiled is null ? "--platform=linux" : "--platform=linux/amd64",
+        "--user", User, "--network=none", "--read-only", "--cap-drop=ALL",
         "--security-opt", "no-new-privileges=true", "--security-opt", $"apparmor={DockerProfile}",
         "--cpus=1", "--pids-limit=32", "--memory", $"{memoryMb}m", "--memory-swap", $"{memoryMb}m",
         "--ipc=none", "--cgroupns=private", "--log-driver=none", "--no-healthcheck",
         "--tmpfs", $"/tmp:{Scratch}", "--workdir=/tmp",
-        "--mount", $"type=bind,source={sourceFile},target={Source},readonly",
-        "--entrypoint", Interpreter, options.PythonImageId, ..InterpreterArguments(memoryMb)
+        ..(compiled is null ? Array.Empty<string>() : ["--restart=no"]),
+        "--mount", $"type=bind,source={sourceFile},target={compiled?.Mount ?? Source},readonly",
+        "--entrypoint", Interpreter, compiled?.Image(options) ?? options.PythonImageId,
+        ..InterpreterArguments(memoryMb, compiled)
     ];
 
     internal static void VerifyHost(string json)
@@ -58,7 +82,7 @@ internal static class DockerIsolation
         return value;
     }
 
-    internal static void VerifyImage(string json, string expectedId)
+    internal static void VerifyImage(string json, string expectedId, CompiledContainer? compiled = null)
     {
         using var doc = JsonDocument.Parse(json);
         var image = doc.RootElement;
@@ -66,13 +90,17 @@ internal static class DockerIsolation
         Need(Required(image, "Id", JsonValueKind.String).GetString() == expectedId &&
             Required(image, "Os", JsonValueKind.String).GetString() == "linux" &&
             Required(config, "User", JsonValueKind.String).GetString() == User &&
-            Required(Required(config, "Labels", JsonValueKind.Object), RecipeLabel, JsonValueKind.String).GetString() == Recipe &&
+            (compiled is null || Required(image, "Architecture", JsonValueKind.String).GetString() == "amd64") &&
+            Required(Required(config, "Labels", JsonValueKind.Object),
+                compiled is null ? RecipeLabel : CompiledContainer.RecipeLabel, JsonValueKind.String).GetString() ==
+                (compiled?.Recipe ?? Recipe) &&
             (!config.TryGetProperty("Volumes", out var volumes) || volumes.ValueKind == JsonValueKind.Null ||
                 (volumes.ValueKind == JsonValueKind.Object && !volumes.EnumerateObject().Any())),
-            "The pinned image does not match the restricted Python recipe.");
+            "The pinned image does not match the restricted recipe.");
     }
 
-    internal static void VerifyContainer(string json, JudgeOptions options, string name, string sourceFile, int memoryMb)
+    internal static void VerifyContainer(string json, JudgeOptions options, string name, string sourceFile, int memoryMb,
+        CompiledContainer? compiled = null)
     {
         using var doc = JsonDocument.Parse(json);
         var container = doc.RootElement;
@@ -84,11 +112,12 @@ internal static class DockerIsolation
         var mounts = host.GetProperty("Mounts");
         var scratch = host.GetProperty("Tmpfs").EnumerateObject().ToArray();
         Need(container.GetProperty("Name").GetString() == "/" + name &&
-            container.GetProperty("Image").GetString() == options.PythonImageId &&
+            container.GetProperty("Image").GetString() == (compiled?.Image(options) ?? options.PythonImageId) &&
             container.GetProperty("AppArmorProfile").GetString() == DockerProfile &&
             config.GetProperty("User").GetString() == User &&
             config.GetProperty("Entrypoint").EnumerateArray().Select(value => value.GetString()).SequenceEqual([Interpreter]) &&
-            config.GetProperty("Cmd").EnumerateArray().Select(value => value.GetString()).SequenceEqual(InterpreterArguments(memoryMb)) &&
+            config.GetProperty("Cmd").EnumerateArray().Select(value => value.GetString())
+                .SequenceEqual(InterpreterArguments(memoryMb, compiled)) &&
             config.GetProperty("Labels").GetProperty(Label).GetString() == options.InstallationId.ToString("N") &&
             config.GetProperty("OpenStdin").GetBoolean() && config.GetProperty("StdinOnce").GetBoolean() &&
             !config.GetProperty("Tty").GetBoolean() &&
@@ -98,11 +127,15 @@ internal static class DockerIsolation
             host.GetProperty("NanoCpus").GetInt64() == 1_000_000_000 && host.GetProperty("PidsLimit").GetInt64() == 32 &&
             host.GetProperty("Memory").GetInt64() == memoryBytes && host.GetProperty("MemorySwap").GetInt64() == memoryBytes &&
             security.Contains("no-new-privileges=true") && security.Contains($"apparmor={DockerProfile}") &&
+            (compiled is null || (security.Length == 2 && Empty(host.GetProperty("CapAdd")) &&
+                Empty(host.GetProperty("DeviceRequests")) && Empty(host.GetProperty("DeviceCgroupRules")) &&
+                host.GetProperty("PidMode").GetString() == "" && host.GetProperty("RestartPolicy").GetProperty("Name").GetString() == "no")) &&
             caps.Length == 1 && caps[0] == "ALL" && host.GetProperty("LogConfig").GetProperty("Type").GetString() == "none" &&
             Empty(host.GetProperty("Binds")) && Empty(host.GetProperty("VolumesFrom")) && Empty(host.GetProperty("Devices")) &&
             mounts.GetArrayLength() == 1 &&
             mounts[0].GetProperty("Type").GetString() == "bind" && mounts[0].GetProperty("Source").GetString() == sourceFile &&
-            mounts[0].GetProperty("Target").GetString() == Source && mounts[0].GetProperty("ReadOnly").GetBoolean() &&
+            mounts[0].GetProperty("Target").GetString() == (compiled?.Mount ?? Source) &&
+            mounts[0].GetProperty("ReadOnly").GetBoolean() &&
             scratch.Length == 1 && scratch[0].Name == "/tmp" && scratch[0].Value.GetString() == Scratch,
             "Docker reported a configuration that differs from the restricted execution contract.");
     }

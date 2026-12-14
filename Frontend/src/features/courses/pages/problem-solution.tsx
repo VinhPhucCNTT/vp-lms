@@ -103,7 +103,8 @@ function CodingWorkspace({ problem, scope, token, refreshing, refreshProblem }: 
   const location = useLocation();
   const navigate = useNavigate();
   const [draft, setDraft] = useState<string | null>(null);
-  const [selectedProfileId, setSelectedProfileId] = useState("");
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>();
+  const [restoredLanguage, setRestoredLanguage] = useState<string | null>(null);
   const [rejectedProfileProblem, setRejectedProfileProblem] = useState<StudentCodingProblem | null>(null);
   const [receipt, setReceipt] = useState<SubmissionReceipt | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -111,6 +112,7 @@ function CodingWorkspace({ problem, scope, token, refreshing, refreshProblem }: 
   const activeView = useRef<object | null>(null);
   const acceptingReceipt = useRef(false);
   const initializedFromResult = useRef(false);
+  const workspaceTouched = useRef(false);
 
   useLayoutEffect(() => {
     activeView.current = {};
@@ -123,22 +125,25 @@ function CodingWorkspace({ problem, scope, token, refreshing, refreshProblem }: 
   const submissionId = new URLSearchParams(location.search).get("submission") ?? storedId;
   const resultRead = useSubmissionResult(problem.activityId, submissionId, token);
   const shownReceipt = receipt?.submissionId === submissionId ? receipt : null;
-  const profiles = problem.compilerProfiles.filter((profile) => profile.language === "Python");
-  const profileId = profiles.length === 1 ? profiles[0].id :
-    profiles.find((profile) => profile.id === selectedProfileId)?.id ?? "";
+  const profiles = problem.compilerProfiles.filter((profile) => profile.language === "Python" ||
+    profile.language === "C" || profile.language === "Cpp");
+  const selectedProfile = selectedProfileId === undefined ? (profiles.length === 1 ? profiles[0] : undefined)
+    : profiles.find((profile) => profile.id === selectedProfileId);
+  const profileId = selectedProfile?.id ?? "";
+  const language = selectedProfile?.language ?? restoredLanguage;
+  const editorLanguage = language === "Python" ? "python" : language === "C" ? "c" :
+    language === "Cpp" ? "cpp" : "plaintext";
   const profilesNeedRefresh = rejectedProfileProblem === problem;
 
   useEffect(() => {
     const restored = resultRead.result;
     if (!restored || initializedFromResult.current) return;
     initializedFromResult.current = true;
-    setDraft((current) => current ?? restored.sourceCode);
-    const restoredProfile = restored.compilerProfile;
-    if (restoredProfile && problem.compilerProfiles.some((profile) =>
-      profile.id === restoredProfile.id && profile.language === "Python")) {
-      setSelectedProfileId((current) => current || restoredProfile.id);
-    }
-  }, [problem.compilerProfiles, resultRead.result]);
+    if (workspaceTouched.current) return;
+    setDraft(restored.sourceCode);
+    setSelectedProfileId(restored.compilerProfile?.id ?? null);
+    setRestoredLanguage(restored.compilerProfile?.language ?? null);
+  }, [resultRead.result]);
 
   const knownStatus = resultRead.result?.status ?? shownReceipt?.status;
   const waitingForVerdict = knownStatus === undefined
@@ -150,7 +155,7 @@ function CodingWorkspace({ problem, scope, token, refreshing, refreshProblem }: 
   async function handleSubmit() {
     if (submissionBlocked || acceptingReceipt.current || getToken() !== token) return;
     if (!profileId) {
-      setMessage("Select an eligible Python compiler profile.");
+      setMessage("Select an eligible compiler profile.");
       return;
     }
     const sourceCode = draft ?? "";
@@ -239,9 +244,13 @@ function CodingWorkspace({ problem, scope, token, refreshing, refreshProblem }: 
               {profiles.length > 0 ? (
                 <>
                   <label htmlFor="coding-compiler-profile" className="text-sm font-medium">Compiler profile</label>
-                  <Select value={profileId} onValueChange={setSelectedProfileId}>
+                  <Select value={profileId} onValueChange={(id) => {
+                    workspaceTouched.current = true;
+                    setSelectedProfileId(id);
+                    setRestoredLanguage(null);
+                  }}>
                     <SelectTrigger id="coding-compiler-profile" className="min-w-40">
-                      <SelectValue placeholder="Select a Python profile" />
+                      <SelectValue placeholder="Select a compiler profile" />
                     </SelectTrigger>
                     <SelectContent>
                       {profiles.map((profile) => (
@@ -257,9 +266,12 @@ function CodingWorkspace({ problem, scope, token, refreshing, refreshProblem }: 
                   )}
                 </>
               ) : (
-                <p className="text-sm text-muted-foreground">Submission is unavailable because this problem has no eligible Python compiler profile.</p>
+                <p className="text-sm text-muted-foreground">This problem has no eligible compiler profile.</p>
               )}
             </div>
+            {((problem.executionEnabled === false) ||
+              (selectedProfile && selectedProfile.language !== "Python" && problem.nativeExecutionEnabled === false)) &&
+              <p className="px-4 text-sm text-muted-foreground">Judging is temporarily unavailable for this selection.</p>}
             {uncertain && (
               <p className="px-4 py-2 text-sm text-destructive" role="alert">
                 Submission could not be confirmed. It may already have been recorded. Submitting again may create another submission.
@@ -274,8 +286,12 @@ function CodingWorkspace({ problem, scope, token, refreshing, refreshProblem }: 
               </div>
             )}
             <div className="min-h-0 flex-1">
-              <Suspense fallback={<LoadingState label="Loading Python editor..." />}>
-                <CodingEditor value={draft ?? ""} onChange={setDraft} />
+              <Suspense fallback={<LoadingState label="Loading code editor..." />}>
+                <CodingEditor language={editorLanguage} value={draft ?? ""} onChange={(source) => {
+                  workspaceTouched.current = true;
+                  if (selectedProfileId === undefined) setSelectedProfileId(selectedProfile?.id ?? null);
+                  setDraft(source);
+                }} />
               </Suspense>
             </div>
           </div>

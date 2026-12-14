@@ -29,20 +29,21 @@ globalThis.MonacoEnvironment ??= {
 };
 loader.config({ monaco });
 
-export default function CodingEditor({ value, onChange }: {
+export default function CodingEditor({ value, onChange, language }: {
   value: string;
   onChange: (source: string) => void;
+  language: "python" | "c" | "cpp" | "plaintext";
 }) {
   return (
     <Editor
       height="100%"
-      language="python"
+      language={language}
       value={value}
       onChange={(source) => onChange(source ?? "")}
-      loading={<LoadingState label="Loading Python editor..." />}
+      loading={<LoadingState label="Loading code editor..." />}
       theme="vs-dark"
       options={{
-        ariaLabel: "Python source code",
+        ariaLabel: "Source code",
         minimap: { enabled: false },
         fontSize: 14,
         padding: { top: 16 },

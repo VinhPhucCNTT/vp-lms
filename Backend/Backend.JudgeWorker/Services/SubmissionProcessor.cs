@@ -34,7 +34,7 @@ internal sealed class SubmissionProcessor(
             var result = await judge.JudgeAsync(claim, started, ct);
             using var finalization = new CancellationTokenSource(JudgeOptions.FinalizationReserve);
             return await lifecycle.FinalizeAsync(delivery.SubmissionId, delivery.DispatchToken,
-                result.Status, result.Outcomes, finalization.Token)
+                result.Status, result.Outcomes, finalization.Token, result.CompileDiagnostic)
                 ? ProcessingResult.Finalized : ProcessingResult.Obsolete;
         }
         catch (Exception)

@@ -16,9 +16,10 @@ internal static class StudentJudgeResult
         _ => "SystemError"
     };
 
-    internal static string? Diagnostic(SubmissionStatus status) => status switch
+    internal static string? Diagnostic(SubmissionStatus status, string? compileError = null) => status switch
     {
-        SubmissionStatus.CompilationError => "The program could not be compiled.",
+        SubmissionStatus.CompilationError => JudgeStudentDiagnostics.Sanitize(compileError) is { } feedback &&
+            !string.IsNullOrWhiteSpace(feedback) ? feedback : "The program could not be compiled.",
         SubmissionStatus.SystemError => "The judge could not complete the submission.",
         _ => null
     };

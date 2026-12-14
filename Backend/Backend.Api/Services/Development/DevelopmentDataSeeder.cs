@@ -271,7 +271,7 @@ public static class DevelopmentDataSeeder
             await db.CodingProblems.IgnoreQueryFilters().AnyAsync(problem => problem.ActivityId == activity.Id)))
             return;
 
-        var profile = await ApprovedPythonProfile.ProvisionAsync(db, CancellationToken.None);
+        var profile = await ApprovedCompilerProfile.ProvisionAsync(db, CancellationToken.None);
         if (profile is null)
             return;
 

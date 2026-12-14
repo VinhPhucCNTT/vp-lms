@@ -25,7 +25,7 @@ public interface IProblemSubmissionService
 public sealed class ProblemSubmissionService(
     IDbContextFactory<AppDbContext> dbFactory,
     CurrentUserService currentUser,
-    SqidsEncoder<long> sqids, IJudgePublisher? publisher = null) : IProblemSubmissionService
+    SqidsEncoder<long> sqids, IJudgePublisher? publisher = null, IConfiguration? configuration = null) : IProblemSubmissionService
 {
     internal const string UnavailableCode = "judge.execution_unavailable";
     internal const string NotFoundCode = "judge.not_found";
@@ -66,7 +66,9 @@ public sealed class ProblemSubmissionService(
 
         return new ProblemSubmissionResponse(sqids.Encode(row.Id), sqids.Encode(submission.ActivityId), row.SubmittedCode,
             profile is null ? null : new CompilerProfileResponse(sqids.Encode(profile.Id), profile.Name, profile.Language.ToString()),
-            StudentJudgeResult.Status(row.Status), StudentJudgeResult.Diagnostic(row.Status),
+            StudentJudgeResult.Status(row.Status), StudentJudgeResult.Diagnostic(row.Status,
+                row.DispatchToken.HasValue && profile?.Language is ProgrammingLanguage.C or ProgrammingLanguage.Cpp
+                    ? row.CompileError : null),
             cases.Where(test => test.Visible).Select(test =>
                 StudentJudgeResult.VisibleCase(sqids, test.Id, test.Passed, test.Stdout, test.Diagnostic)).ToArray(),
             cases.Where(test => !test.Visible).Select(test =>
@@ -139,12 +141,15 @@ public sealed class ProblemSubmissionService(
         if (StudentSourceCode.Validate(source) is { } sourceError)
             return (0, sourceError);
 
-        var validProfile = await db.CompilerProfiles.AsNoTracking()
+        var language = await db.CompilerProfiles.AsNoTracking()
             .Where(TrustedCompilerProfiles.Eligible)
-            .AnyAsync(profile => profile.Id == profileId && profile.ProblemId == problemId.Value, ct);
-        return validProfile
-            ? (problemId.Value, null)
-            : (0, new Error("judge.invalid_profile", "Select an available compiler profile for this problem."));
+            .Where(profile => profile.Id == profileId && profile.ProblemId == problemId.Value)
+            .Select(profile => (ProgrammingLanguage?)profile.Compiler.Language).SingleOrDefaultAsync(ct);
+        if (language is null)
+            return (0, new Error("judge.invalid_profile", "Select an available compiler profile for this problem."));
+        if (language != ProgrammingLanguage.Python && configuration?.GetValue<bool>("JudgeIntegration:NativeEnabled") != true)
+            return (0, new Error(UnavailableCode, "C and C++ judging is temporarily unavailable. No submission was created."));
+        return (problemId.Value, null);
     }
 
     private static Task<CaseRead[]> ReadCapturedCasesAsync(AppDbContext db, ProblemSubmission submission, CancellationToken ct) =>

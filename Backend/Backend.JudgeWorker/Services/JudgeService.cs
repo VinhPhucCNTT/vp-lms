@@ -42,7 +42,8 @@ internal sealed class JudgeService(IDockerRunner runner, IOptions<JudgeOptions> 
         try
         {
             job.Token.ThrowIfCancellationRequested();
-            await using var workspace = await runner.OpenAsync(claim.SourceCode, job.Token);
+            await using var workspace = await runner.OpenAsync(claim.SourceCode, claim.ExecutionKind, job.Token);
+            job.Token.ThrowIfCancellationRequested();
             stage = "case-execution";
             foreach (var test in claim.Cases)
             {
@@ -59,11 +60,15 @@ internal sealed class JudgeService(IDockerRunner runner, IOptions<JudgeOptions> 
                 var disclose = test.IsVisible && !passed;
                 completed.Add(new JudgeCaseOutcome(test.Id, passed, disclose,
                     disclose ? JudgeStudentDiagnostics.Sanitize(execution.Stdout) : null,
-                    disclose ? RuntimeDiagnostic(execution) : null));
+                    disclose ? RuntimeDiagnostic(execution, claim.ExecutionKind) : null));
                 if (execution.CleanupUnconfirmed)
                     return InfrastructureFailure("container-cleanup", "Container removal was unconfirmed.");
             }
             stage = "workspace-cleanup";
+        }
+        catch (JudgeCompilationException error) when (stage == "workspace-open" && !job.IsCancellationRequested)
+        {
+            return new JudgeResult(SubmissionStatus.CompilationError, [], error.Diagnostic);
         }
         catch (Exception error)
         {
@@ -71,11 +76,13 @@ internal sealed class JudgeService(IDockerRunner runner, IOptions<JudgeOptions> 
             return InfrastructureFailure(stage, reason);
         }
 
+        if (claim.ExecutionKind != JudgeExecutionKind.Python && job.IsCancellationRequested)
+            return InfrastructureFailure("job-budget", "The compiled job did not finish within its budget.");
         return new JudgeResult(result, completed);
 
         JudgeResult InfrastructureFailure(string failureStage, string reason)
         {
-            logger.LogWarning("Python judge stopped at {Stage} after {CompletedCount}/{CaseCount} cases. Reason {Reason}",
+            logger.LogWarning("Judge stopped at {Stage} after {CompletedCount}/{CaseCount} cases. Reason {Reason}",
                 failureStage, completed.Count, claim.Cases.Count, reason);
             return new JudgeResult(SubmissionStatus.SystemError, completed);
         }
@@ -85,6 +92,7 @@ internal sealed class JudgeService(IDockerRunner runner, IOptions<JudgeOptions> 
         string.Equals(actual.Replace("\r\n", "\n").Trim(), expected.Replace("\r\n", "\n").Trim(), StringComparison.Ordinal);
 
     private bool ValidClaim(JudgeClaim claim) =>
+        Enum.IsDefined(claim.ExecutionKind) &&
         claim.SubmissionId > 0 && claim.TimeLimitMs > 0 && claim.MemoryLimitMb > 0 && claim.RunningSeconds is >= 1 and <= 3600 &&
         JudgeSource.Validate(claim.SourceCode) == JudgeSourceValidation.Valid &&
         claim.Cases.Count >= 1 && claim.Cases.Count <= Math.Min(64, lifecycle.Value.MaxTestCases) &&
@@ -102,11 +110,15 @@ internal sealed class JudgeService(IDockerRunner runner, IOptions<JudgeOptions> 
         _ => SubmissionStatus.WrongAnswer
     };
 
-    private static string? RuntimeDiagnostic(PythonCaseResult result) => result.Status switch
+    private static string? RuntimeDiagnostic(PythonCaseResult result, JudgeExecutionKind kind)
     {
-        PythonCaseStatus.TimedOut => "The Python program exceeded its time limit.",
-        PythonCaseStatus.OutputLimit => "The Python program exceeded its output limit.",
-        PythonCaseStatus.Exited when result.ExitCode != 0 => $"The Python program exited with status {result.ExitCode}.",
-        _ => null
-    };
+        var program = kind == JudgeExecutionKind.Python ? "The Python program" : "The program";
+        return result.Status switch
+        {
+            PythonCaseStatus.TimedOut => $"{program} exceeded its time limit.",
+            PythonCaseStatus.OutputLimit => $"{program} exceeded its output limit.",
+            PythonCaseStatus.Exited when result.ExitCode != 0 => $"{program} exited with status {result.ExitCode}.",
+            _ => null
+        };
+    }
 }

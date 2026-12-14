@@ -6,6 +6,8 @@ public sealed class JudgeOptions
 {
     public string WorkspaceRoot { get; init; } = "";
     public string PythonImageId { get; init; } = "";
+    public string CompileImageId { get; init; } = "";
+    public string NativeRuntimeImageId { get; init; } = "";
     public Guid InstallationId { get; init; }
     public int MemoryCeilingMb { get; init; } = 256;
     public int StdoutBytes { get; init; } = 32 * 1024;
@@ -16,6 +18,11 @@ public sealed class JudgeOptions
 
     internal static readonly TimeSpan CleanupBudget = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan FinalizationReserve = TimeSpan.FromSeconds(3);
+    internal static readonly TimeSpan CompileLimit = TimeSpan.FromSeconds(5);
+    internal const int CompileMemoryMb = 384;
+    internal const int CompileDiagnosticBytes = 16 * 1024;
+    internal const int ArtifactBytes = 4 * 1024 * 1024;
+    internal bool CompiledEnabled => CompileImageId.Length != 0 && NativeRuntimeImageId.Length != 0;
 
     internal bool ValidLimits => MemoryCeilingMb is >= 32 and <= 1024 &&
         StdoutBytes is >= 1 and <= 32 * 1024 && StderrBytes is >= 1 and <= 16 * 1024 &&
@@ -24,5 +31,12 @@ public sealed class JudgeOptions
 
     internal bool ValidHostConfiguration => ValidLimits && InstallationId != Guid.Empty &&
         Path.IsPathFullyQualified(WorkspaceRoot) && WorkspaceRoot.IndexOfAny([',', '"', '\r', '\n']) < 0 &&
-        Regex.IsMatch(PythonImageId, "\\Asha256:[a-f0-9]{64}\\z", RegexOptions.CultureInvariant);
+        IsImageId(PythonImageId) &&
+        ((CompileImageId.Length == 0 && NativeRuntimeImageId.Length == 0) ||
+         (IsImageId(CompileImageId) && IsImageId(NativeRuntimeImageId) && CompileImageId != NativeRuntimeImageId &&
+          System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture ==
+              System.Runtime.InteropServices.Architecture.X64));
+
+    private static bool IsImageId(string id) =>
+        Regex.IsMatch(id, "\\Asha256:[a-f0-9]{64}\\z", RegexOptions.CultureInvariant);
 }

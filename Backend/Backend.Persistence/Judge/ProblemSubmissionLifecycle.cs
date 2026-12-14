@@ -98,12 +98,18 @@ public sealed class ProblemSubmissionLifecycle
             }).SingleAsync(ct);
         var problem = await db.CodingProblems.AsNoTracking().Where(row => row.Id == submission.ProblemId)
             .Select(row => new { row.TimeLimitMs, row.MemoryLimitMb }).SingleOrDefaultAsync(ct);
-        var eligible = problem is { TimeLimitMs: > 0, MemoryLimitMb: > 0 } &&
-            JudgeSource.Validate(submission.Source) == JudgeSourceValidation.Valid &&
-            await db.CompilerProfiles.Where(TrustedCompilerProfiles.Eligible)
-                .AnyAsync(profile => profile.Id == submission.ProfileId && profile.ProblemId == submission.ProblemId, ct);
-
-        if (!eligible)
+        var language = await db.CompilerProfiles.Where(TrustedCompilerProfiles.Eligible)
+            .Where(profile => profile.Id == submission.ProfileId && profile.ProblemId == submission.ProblemId)
+            .Select(profile => (ProgrammingLanguage?)profile.Compiler.Language).SingleOrDefaultAsync(ct);
+        var executionKind = language switch
+        {
+            ProgrammingLanguage.Python => JudgeExecutionKind.Python,
+            ProgrammingLanguage.C => JudgeExecutionKind.C17,
+            ProgrammingLanguage.Cpp => JudgeExecutionKind.Cpp17,
+            _ => (JudgeExecutionKind?)null
+        };
+        if (executionKind is null || problem is not { TimeLimitMs: > 0, MemoryLimitMb: > 0 } ||
+            JudgeSource.Validate(submission.Source) != JudgeSourceValidation.Valid)
         {
             await AbandonClaimAsync(db, id, token, transaction, ct);
             return null;
@@ -137,13 +143,13 @@ public sealed class ProblemSubmissionLifecycle
         await transaction.CommitAsync(ct);
         return new JudgeClaim(id, submission.Source!, problem!.TimeLimitMs, problem.MemoryLimitMb,
             cases.Select(test => new JudgeClaimCase(test.Id, test.OrderIndex, test.IsVisible, test.Input!, test.Expected!)).ToArray(),
-            limits.RunningSeconds);
+            limits.RunningSeconds, executionKind.Value);
     }
 
     public async Task<bool> FinalizeAsync(long id, Guid token, SubmissionStatus status,
-        IReadOnlyList<JudgeCaseOutcome> outcomes, CancellationToken ct)
+        IReadOnlyList<JudgeCaseOutcome> outcomes, CancellationToken ct, string? compileDiagnostic = null)
     {
-        if (token == Guid.Empty)
+        if (token == Guid.Empty || (compileDiagnostic is not null && status != SubmissionStatus.CompilationError))
             return false;
 
         await using var db = await dbFactory.CreateDbContextAsync(ct);
@@ -151,6 +157,12 @@ public sealed class ProblemSubmissionLifecycle
         // Take the row lock before evaluating the deadline. Recheck after the case writes.
         var running = Lease(db, id, token, SubmissionStatus.Running);
         if (!await LockAsync(db, id, token, SubmissionStatus.Running, ct) || !await running.AnyAsync(ct))
+            return false;
+        if (status == SubmissionStatus.CompilationError &&
+            !await db.CompilerProfiles.Where(TrustedCompilerProfiles.Eligible)
+                .AnyAsync(profile => (profile.Compiler.Language == ProgrammingLanguage.C ||
+                    profile.Compiler.Language == ProgrammingLanguage.Cpp) &&
+                    running.Any(row => row.ProfileId == profile.Id && row.ProblemId == profile.ProblemId), ct))
             return false;
 
         var captured = await db.ProblemTestResults.IgnoreQueryFilters()
@@ -179,8 +191,14 @@ public sealed class ProblemSubmissionLifecycle
         }
 
         await db.SaveChangesAsync(ct);
-        var finalized = await running.ExecuteUpdateAsync(set => set.SetProperty(row => row.Status, status)
-            .SetProperty(row => row.UpdatedAt, row => JudgeDatabaseClock.UtcNow()), ct);
+        var diagnostic = JudgeStudentDiagnostics.Sanitize(compileDiagnostic);
+        var finalized = await running.ExecuteUpdateAsync(set =>
+        {
+            set.SetProperty(row => row.Status, status)
+                .SetProperty(row => row.UpdatedAt, row => JudgeDatabaseClock.UtcNow());
+            if (status == SubmissionStatus.CompilationError)
+                set.SetProperty(row => row.CompileError, diagnostic);
+        }, ct);
         if (finalized == 0)
             return false;
 

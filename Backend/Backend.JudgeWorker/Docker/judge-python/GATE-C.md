@@ -1,5 +1,7 @@
 # Controlled two-host Python judge verification
 
+> Historical Python-only verification. For the current multilingual deployment, use the [matched worker launch instructions](../judge-native/README.md#checkpoint-16c-controlled-application-acceptance).
+
 Use only the disposable database `vp_lms_judge_verify`, AMQP vhost `vp_lms_8a2`, and operator-provisioned durable quorum queue `judge.submissions`. This setup uses a restricted development network and disposable credentials. Both applications default to execution disabled. For the successful path, start the opt-in worker first and then the loopback-only API. The lifecycle probes below deliberately vary the order. Keep other worker binaries stopped. Preserve prior verification rows, pending deliveries and reconciliation markers.
 
 ## Network and image
