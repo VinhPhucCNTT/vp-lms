@@ -208,7 +208,7 @@ function AssessmentEditor({ activityId, accountId, sessionId, apiTarget }: {
         setReadState("loading");
       }
       const edit = readPending(key);
-      const result = await assessmentQuestionManagementApi.snapshot(activityId, request.signal);
+      const result = await assessmentQuestionManagementApi.snapshot(activityId, sessionId, request.signal);
       if (!active() || request.signal.aborted) return;
       const access = readAccessMarker(accessKey);
       const status = access === "password"
@@ -319,7 +319,8 @@ function AssessmentEditor({ activityId, accountId, sessionId, apiTarget }: {
     if (!active() || assessmentWrites.has(key) || readAccessMarker(accessKey) || pending || !snapshot || readState !== "ready" ||
         snapshot.readOnlyReasons.length > 0) return false;
     const previous = questionPending(questionKey);
-    if (retry ? previous !== change || change.kind !== "create" || change.revision !== snapshot.settings.revision : previous !== null)
+    if (retry ? previous !== change || (change.kind !== "create" && change.kind !== "copy") ||
+      change.revision !== snapshot.settings.revision : previous !== null)
       return false;
 
     setAccessError("");
@@ -343,8 +344,12 @@ function AssessmentEditor({ activityId, accountId, sessionId, apiTarget }: {
     try {
       await write;
       confirmed = true;
-      if (active()) setQuestionNotice(change.kind === "remove" ? "Question removed." :
-        change.kind === "reorder" ? "Question order saved." : "Question saved.");
+      if (active()) setQuestionNotice(change.kind === "copy" ? "Bank questions copied." :
+        change.kind === "remove" ? "Question removed." : change.kind === "reorder" ? "Question order saved." :
+        change.kind === "ungroup" ? "Ungrouped questions saved." :
+        change.kind === "membership" ? "Group membership saved." :
+        change.kind === "removeGroup" ? "Group removed." :
+        change.kind === "createGroup" || change.kind === "editGroup" || change.kind === "reorderGroup" ? "Groups saved." : "Question saved.");
     } catch (failure) {
       if (active()) setQuestionError(failure instanceof ApiError && (rejected || [404, 409, 412].includes(failure.status))
         ? failure.message : "The question change is unconfirmed. Check the saved questions before writing again.");
@@ -373,7 +378,7 @@ function AssessmentEditor({ activityId, accountId, sessionId, apiTarget }: {
   const accessDisabled = accessBlocked || busy || questionBusy || pending !== null || questionChange !== null;
   const publishNeedsDraftReview = settingsDirty || questionDraftOpen || conflicts.length > 0 || password.length > 0;
   const frozenInvalid = snapshot?.publicationIssue &&
-    snapshot.readOnlyReasons.some(reason => reason === "attemptHistory" || reason === "grouped");
+    snapshot.readOnlyReasons.includes("attemptHistory");
 
   async function changeAccess(kind: AccessChange, request: () => Promise<unknown>, confirmedMessage: string) {
     if (!active() || accessDisabled || assessmentWrites.has(key) || readAccessMarker(accessKey) ||
@@ -586,7 +591,7 @@ function AssessmentEditor({ activityId, accountId, sessionId, apiTarget }: {
       </form>
     </>}
     {snapshot && <div hidden={readState === "unavailable" || readState === "expired" || readState === "failed"}>
-      <AssessmentQuestionsPanel snapshot={snapshot} pending={questionChange} busy={questionBusy}
+      <AssessmentQuestionsPanel snapshot={snapshot} pending={questionChange} busy={questionBusy} sessionId={sessionId}
         disabled={accessBlocked || busy || pending !== null} notice={questionNotice} error={questionError}
         onWrite={writeQuestion} onDismiss={dismissQuestionChange} onRefresh={() => void refresh()} onDraftOpenChange={setQuestionDraftOpen} />
     </div>}

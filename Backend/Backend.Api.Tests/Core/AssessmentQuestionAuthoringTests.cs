@@ -13,6 +13,22 @@ public sealed class AssessmentQuestionAuthoringTests
     internal const string Short = """{"acceptedAnswers":["  Answer  ","Another"],"isCaseSensitive":false}""";
     internal const string FalseKey = """{"correctAnswer":false}""";
 
+    [Fact]
+    public void BankSnapshotOwnsExactGradingJsonAndRetainsProvenance()
+    {
+        const string original = """{"options":[{"id":"first","text":"Yes","isCorrect":true},{"id":"second","text":"No","isCorrect":false}]}""";
+        using var document = JsonDocument.Parse(original);
+        var source = new Question { Id = 11, Text = "Source prompt", QuestionType = QuestionType.MultipleChoice, QuestionData = document };
+        var snapshot = AssessmentQuestionAuthoring.CopySnapshot(source, 2, 3, 1.5m, 4);
+        Assert.NotNull(snapshot);
+        using var savedDocument = snapshot.QuestionData;
+        document.Dispose();
+        Assert.Equal(original, savedDocument.RootElement.GetRawText());
+        Assert.Equal((11L, 2L, 3L, 1.5m, 4), (snapshot.QuestionId, snapshot.AssessmentId, snapshot.GroupId, snapshot.Points, snapshot.OrderIndex));
+        Assert.Equal("Source prompt", snapshot.Text);
+        Assert.Equal(source.QuestionType, snapshot.QuestionType);
+    }
+
     [Theory]
     [InlineData("MultipleChoice", Choice)]
     [InlineData("MultipleSelect", Select)]

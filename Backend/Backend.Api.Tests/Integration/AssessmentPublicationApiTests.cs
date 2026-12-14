@@ -199,7 +199,8 @@ public sealed partial class AssessmentPublicationApiTests(WorkspaceApiFactory ap
         var started = await ReadAsync<AssessmentAttemptResponse>(Start(student, await CsrfAsync(student), item.Id));
         Assert.Null(started.ExpiresAt);
         var snapshot = await Snapshot(owner, item.Id);
-        Assert.Equal(new[] { "attemptHistory", "published", "grouped" }, snapshot.ReadOnlyReasons);
+        Assert.Equal(new[] { "attemptHistory", "published" }, snapshot.ReadOnlyReasons);
+        Assert.True(snapshot.IsGrouped);
         Assert.Equal(3.25m, snapshot.AvailablePoints);
         var captured = await db.AttemptQuestions.SingleAsync(q => q.Attempt.AssessmentId == assessment.Id);
         Assert.Contains(captured.AssessmentQuestionId, new[] { first.Id, second.Id });

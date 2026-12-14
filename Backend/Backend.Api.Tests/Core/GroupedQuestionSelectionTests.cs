@@ -36,6 +36,24 @@ public sealed class GroupedQuestionSelectionTests
         Assert.False(QuestionSelectionService.Validate(1, [first, second], []).IsSuccess);
     }
 
+    [Fact]
+    public void RetainedGroupsPermitUngroupedSelectionOnlyWhenLiveMembershipsAreCleared()
+    {
+        var question = Question(1, 1);
+        question.Points = 6;
+        var retained = Group(1, 0, 2, 5);
+        retained.IsDeleted = true;
+        Assert.Equal("assessment.invalid_groups", QuestionSelectionService.Validate(1, [question], [retained]).Error?.Code);
+
+        question.GroupId = null;
+        var deletedCandidate = Question(2, retained.Id);
+        deletedCandidate.IsDeleted = true;
+        var result = QuestionSelectionService.Validate(1, [question, deletedCandidate], [retained]);
+        Assert.Equal(6m, Assert.Single(result.Value!.Draw(new Random(1))).Points);
+        retained.IsDeleted = false;
+        Assert.Equal("assessment.invalid_groups", QuestionSelectionService.Validate(1, [question], [retained]).Error?.Code);
+    }
+
     [Theory]
     [InlineData("draw")]
     [InlineData("points")]

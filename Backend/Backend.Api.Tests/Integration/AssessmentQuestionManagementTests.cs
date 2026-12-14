@@ -266,7 +266,7 @@ public sealed class AssessmentQuestionManagementTests(WorkspaceApiFactory api)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task GroupsIncludingRetainedGroupsAreReadOnlyAndReportHonestTotals(bool deleted)
+    public async Task GroupsIncludingRetainedGroupsReportHonestTotalsAndPermitDraftRepairs(bool deleted)
     {
         await using var data = new WorkspaceData(api);
         await data.SeedAsync();
@@ -290,8 +290,14 @@ public sealed class AssessmentQuestionManagementTests(WorkspaceApiFactory api)
         Assert.Equal(1, snapshot.LiveQuestionCount);
         Assert.Equal(deleted ? null : 1, snapshot.ParticipationQuestionCount);
         Assert.Equal(deleted ? null : 3.5m, snapshot.AvailablePoints);
-        Assert.Equal(new[] { "grouped" }, snapshot.ReadOnlyReasons);
-        await AssertFrozen(owner, await CsrfAsync(owner), path, snapshot.Settings.Revision, row.Id, "assessment_question.grouped");
+        Assert.True(snapshot.IsGrouped);
+        Assert.Empty(snapshot.ReadOnlyReasons);
+        var edit = await ReadAsync<AssessmentQuestionMutationResponse>(Send(owner, HttpMethod.Put,
+            path + "/" + row.Id, await CsrfAsync(owner), snapshot.Settings.Revision, Request("TrueFalse", FalseKey, "2")));
+        var after = await Snapshot(owner, path);
+        Assert.Equal(edit.Revision, after.Settings.Revision);
+        Assert.Equal(pool.Id, Assert.Single(after.Questions).GroupId);
+        Assert.Equal(deleted ? null : 3.5m, after.AvailablePoints);
     }
 
     [Fact]

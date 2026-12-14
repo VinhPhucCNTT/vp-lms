@@ -43,6 +43,7 @@ public sealed record QuestionSelectionPlan(IReadOnlyList<SelectedQuestion> Ungro
 
 public sealed class QuestionSelectionService : IQuestionSelectionService
 {
+    internal const decimal MaxAvailablePoints = 999.99m;
     public async Task<Result<IReadOnlyList<SelectedQuestion>>> SelectForAttemptAsync(
         AppDbContext db, long assessmentId, CancellationToken ct)
     {
@@ -66,6 +67,9 @@ public sealed class QuestionSelectionService : IQuestionSelectionService
         db.AssessmentQuestionGroups.IgnoreQueryFilters().AsNoTracking().Where(group => group.AssessmentId == assessmentId)
             .OrderBy(group => group.OrderIndex).ThenBy(group => group.Id).ToListAsync(ct);
 
+    internal static bool UsesGroups(IEnumerable<AssessmentQuestion> questions, IEnumerable<AssessmentQuestionGroup> groups) =>
+        groups.Any(group => !group.IsDeleted) || questions.Any(question => !question.IsDeleted && question.GroupId is not null);
+
     public static Result<QuestionSelectionPlan> Validate(long assessmentId, IReadOnlyList<AssessmentQuestion> sourceQuestions,
         IReadOnlyList<AssessmentQuestionGroup> sourceGroups)
     {
@@ -77,10 +81,8 @@ public sealed class QuestionSelectionService : IQuestionSelectionService
             return Result.Failure<QuestionSelectionPlan>("assessment.unsupported_questions",
                 "This assessment is unavailable. It contains an unsupported or invalid question.");
 
-        if (sourceGroups.Count == 0)
+        if (!UsesGroups(questions, sourceGroups))
         {
-            if (questions.Any(q => q.GroupId is not null))
-                return InvalidGroups();
             if (questions.Any(q => !ValidPoints(q.Points)) ||
                 questions.Select(q => q.OrderIndex).Distinct().Count() != questions.Count)
                 return Result.Failure<QuestionSelectionPlan>("assessment.unsupported_questions",
@@ -114,7 +116,7 @@ public sealed class QuestionSelectionService : IQuestionSelectionService
     private static Result<QuestionSelectionPlan> InvalidGroups() => Result.Failure<QuestionSelectionPlan>(
         "assessment.invalid_groups", "This assessment has invalid question groups or too few available questions.");
 
-    private static Result<QuestionSelectionPlan> CheckTotal(QuestionSelectionPlan plan) => plan.AvailablePoints <= 999.99m
+    private static Result<QuestionSelectionPlan> CheckTotal(QuestionSelectionPlan plan) => plan.AvailablePoints <= MaxAvailablePoints
         ? Result.Success(plan)
         : Result.Failure<QuestionSelectionPlan>("assessment.unsupported_points", "This assessment exceeds the supported point total.");
 }

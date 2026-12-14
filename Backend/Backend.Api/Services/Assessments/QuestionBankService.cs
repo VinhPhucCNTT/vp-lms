@@ -68,7 +68,7 @@ internal sealed class QuestionBankService(
 
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        if (!await LockOwnedBankAsync(db, bankId, ct))
+        if (!await LockOwnedBankAsync(db, bankId, currentUser.UserId, ct))
             return Result.Failure<ManagedQuestionBank>(NotFound);
 
         var bank = await OwnedBanks(db).SingleAsync(bank => bank.Id == bankId, ct);
@@ -118,7 +118,7 @@ internal sealed class QuestionBankService(
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        if (!await LockOwnedBankAsync(db, bankId, ct))
+        if (!await LockOwnedBankAsync(db, bankId, currentUser.UserId, ct))
             return Result.Failure<ManagedBankQuestion>(NotFound);
 
         var question = questionId is { } id ? await FindQuestionAsync(db, bankId, id, ct) : null;
@@ -156,7 +156,7 @@ internal sealed class QuestionBankService(
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        if (!await LockOwnedBankAsync(db, bankId, ct))
+        if (!await LockOwnedBankAsync(db, bankId, currentUser.UserId, ct))
             return false;
         var now = DateTime.UtcNow;
         var removed = await db.Questions.Where(question => question.Id == questionId && question.QuestionBankId == bankId)
@@ -180,11 +180,12 @@ internal sealed class QuestionBankService(
     private IQueryable<QuestionBank> OwnedBanks(AppDbContext db) =>
         db.QuestionBanks.Where(bank => bank.OwnerId == currentUser.UserId);
 
-    private async Task<bool> LockOwnedBankAsync(AppDbContext db, long bankId, CancellationToken ct)
+    // Assessment copies take the assessment lock before calling this helper.
+    internal static async Task<bool> LockOwnedBankAsync(AppDbContext db, long bankId, long ownerId, CancellationToken ct)
     {
         var rows = await db.Database.SqlQuery<long>($"""
             SELECT id AS "Value" FROM question_banks
-            WHERE id = {bankId} AND owner_id = {currentUser.UserId} AND NOT is_deleted
+            WHERE id = {bankId} AND owner_id = {ownerId} AND NOT is_deleted
             FOR UPDATE
             """).ToListAsync(ct);
         return rows.Count == 1;

@@ -250,6 +250,140 @@ public sealed class QuestionBankManagementTests(WorkspaceApiFactory api)
     }
 
     [Fact]
+    public async Task CopyChecksBothOwnersAndExactAssociationsAndPersistsAnOrderedIndependentBatch()
+    {
+        await using var data = new WorkspaceData(api);
+        await data.SeedAsync();
+        using var owner = await data.LoginAsync(data.Owner);
+        using var student = await data.LoginAsync(data.Student);
+        using var admin = await data.LoginAsync(await data.AddAdminAsync());
+        var csrf = await CsrfAsync(owner);
+        var sourceCourse = await AddCourseAsync(data.Owner);
+        data.TrackCourse(sourceCourse);
+        var bank = await CreateBank(owner, csrf, sourceCourse);
+        var other = await CreateBank(owner, csrf, data.Course.Id);
+        var foreignCourse = await AddCourseAsync(data.OtherInstructor);
+        data.TrackCourse(foreignCourse);
+        using var foreign = await data.LoginAsync(data.OtherInstructor);
+        var foreignCsrf = await CsrfAsync(foreign);
+        var foreignBank = await CreateBank(foreign, foreignCsrf, foreignCourse);
+        var foreignQuestion = await CreateQuestion(foreign, foreignCsrf, foreignBank.Id, BooleanQuestion());
+        var first = await CreateQuestion(owner, csrf, bank.Id, new
+        {
+            type = "MultipleChoice", prompt = "Original choice",
+            content = new { options = new[] { new { text = "Yes", isCorrect = true }, new { text = "No", isCorrect = false } } }
+        });
+        var second = await CreateQuestion(owner, csrf, bank.Id, BooleanQuestion("Original Boolean"));
+        await using var db = await api.OpenDbAsync();
+        var activity = await db.CourseActivities.SingleAsync(row => row.ModuleId == data.MainModule.Id && row.Type == ActivityType.Assessment);
+        activity.IsPublished = false;
+        await db.SaveChangesAsync();
+        var path = Detail(api.Encode(activity.Id)) + "/questions";
+        async Task<AssessmentQuestionManagementResponse> Snapshot() =>
+            await ReadAsync<AssessmentQuestionManagementResponse>(owner.GetAsync(path));
+        var revision = (await Snapshot()).Settings.Revision;
+        var batch = new { bankId = bank.Id, questionIds = new[] { second.Id, first.Id }, points = 2.5m };
+
+        await ExpectAsync(Conditional(student, HttpMethod.Post, path + "/copy", await CsrfAsync(student), revision, batch), HttpStatusCode.Forbidden);
+        await ExpectAsync(Conditional(admin, HttpMethod.Post, path + "/copy", await CsrfAsync(admin), revision, batch), HttpStatusCode.NotFound);
+        await ExpectAsync(Conditional(owner, HttpMethod.Post, path + "/copy", null, revision, batch), HttpStatusCode.BadRequest);
+        await ExpectAsync(Conditional(owner, HttpMethod.Post, path + "/copy", csrf, "0000000000000000", batch), HttpStatusCode.PreconditionFailed);
+        await ExpectAsync(Conditional(owner, HttpMethod.Post, path + "/copy", csrf, revision,
+            new { bankId = foreignBank.Id, questionIds = new[] { foreignQuestion.Id }, points = 1 }), HttpStatusCode.NotFound);
+        await ExpectAsync(Conditional(owner, HttpMethod.Post, path + "/copy", csrf, revision,
+            new { bankId = other.Id, questionIds = batch.questionIds, points = 1 }), HttpStatusCode.NotFound);
+        await ExpectAsync(Conditional(owner, HttpMethod.Post, path + "/copy", csrf, revision,
+            new { bankId = bank.Id, questionIds = new[] { first.Id, foreignQuestion.Id }, points = 1 }), HttpStatusCode.NotFound);
+        await ExpectAsync(Conditional(owner, HttpMethod.Post, path + "/copy", csrf, revision,
+            new { bankId = bank.Id, questionIds = new[] { first.Id, first.Id }, points = 1 }), HttpStatusCode.BadRequest);
+        await ExpectAsync(Conditional(owner, HttpMethod.Post, path + "/copy", csrf, revision,
+            new { bankId = bank.Id, questionIds = Enumerable.Range(10000, 21).Select(id => api.Encode(id)), points = 1 }), HttpStatusCode.BadRequest);
+        var unchanged = await Snapshot();
+        Assert.Equal(revision, unchanged.Settings.Revision);
+        Assert.Empty(unchanged.Questions);
+
+        var copied = await ReadAsync<AssessmentQuestionCopyResponse>(Conditional(owner, HttpMethod.Post, path + "/copy", csrf, revision, batch));
+        var saved = await Snapshot();
+        Assert.Equal(copied.QuestionIds, saved.Questions.Select(x => x.Id));
+        Assert.Equal(new[] { second.Prompt, first.Prompt }, saved.Questions.Select(x => x.Prompt));
+        Assert.Equal(new[] { 0, 1 }, saved.Questions.Select(x => x.OrderIndex));
+        Assert.All(saved.Questions, row => { Assert.True(row.BankLinked); Assert.Equal(2.5m, row.Points); });
+        Assert.True(JsonElement.DeepEquals(first.Content!.Value, saved.Questions[1].Content!.Value));
+        await ExpectAsync(Conditional(owner, HttpMethod.Post, path + "/copy", csrf, copied.Revision, batch), HttpStatusCode.Conflict);
+        Assert.Equal(copied.Revision, (await Snapshot()).Settings.Revision);
+
+        var localEdit = await ReadAsync<AssessmentQuestionMutationResponse>(Conditional(owner, HttpMethod.Put,
+            path + "/" + copied.QuestionIds[0], csrf, copied.Revision,
+            new { type = "TrueFalse", prompt = "Edited locally", points = 3, content = new { correctAnswer = true } }));
+        var original = await db.Questions.AsNoTracking().SingleAsync(row => row.Id == DecodeId(second.Id));
+        Assert.False(original.QuestionData.RootElement.GetProperty("correctAnswer").GetBoolean());
+        Assert.Equal(second.Prompt, original.Text);
+        var modifiedSource = new { type = "TrueFalse", prompt = "Changed source", content = new { correctAnswer = true } };
+        await ExpectAsync(JsonAsync(owner, HttpMethod.Put, Questions(bank.Id) + "/" + first.Id, csrf, modifiedSource), HttpStatusCode.OK);
+        await ExpectAsync(JsonAsync(owner, HttpMethod.Delete, Questions(bank.Id) + "/" + first.Id, csrf), HttpStatusCode.NoContent);
+        var after = await Snapshot();
+        Assert.True(JsonElement.DeepEquals(first.Content!.Value, after.Questions[1].Content!.Value));
+        var removed = await ReadAsync<AssessmentQuestionMutationResponse>(Conditional(owner, HttpMethod.Delete,
+            path + "/" + copied.QuestionIds[0], csrf, localEdit.Revision));
+        var copyAgain = await ReadAsync<AssessmentQuestionCopyResponse>(Conditional(owner, HttpMethod.Post, path + "/copy", csrf,
+            removed.Revision, new { bankId = bank.Id, questionIds = new[] { second.Id }, points = 1 }));
+        Assert.NotEqual(copied.QuestionIds[0], Assert.Single(copyAgain.QuestionIds));
+        await ExpectAsync(JsonAsync(owner, HttpMethod.Delete, Bank(bank.Id), csrf), HttpStatusCode.NoContent);
+        var assessmentId = await db.Assessments.Where(row => row.ActivityId == activity.Id).Select(row => row.Id).SingleAsync();
+        var retained = await db.AssessmentQuestions.IgnoreQueryFilters().AsNoTracking().Where(row => row.AssessmentId == assessmentId)
+            .ToListAsync();
+        Assert.Equal(3, retained.Count);
+        Assert.Equal(DecodeId(first.Id), Assert.Single(retained, row => row.Id == DecodeId(copied.QuestionIds[1])).QuestionId);
+
+        using var fillerContent = JsonDocument.Parse("""{"correctAnswer":false}""");
+        db.AssessmentQuestions.AddRange(Enumerable.Range(3, 97).Select(order => new AssessmentQuestion
+        {
+            AssessmentId = assessmentId, OrderIndex = order, Points = 1, Text = "Capacity fixture",
+            QuestionType = QuestionType.TrueFalse, QuestionData = fillerContent
+        }));
+        await db.SaveChangesAsync();
+        var extra = await CreateQuestion(owner, csrf, other.Id, BooleanQuestion());
+        var extraSecond = await CreateQuestion(owner, csrf, other.Id, BooleanQuestion());
+        await ExpectAsync(Conditional(owner, HttpMethod.Post, path + "/copy", csrf, copyAgain.Revision,
+            new { bankId = other.Id, questionIds = new[] { extra.Id, extraSecond.Id }, points = 1 }), HttpStatusCode.BadRequest);
+        var atCapacity = await Snapshot();
+        Assert.Equal(99, atCapacity.LiveQuestionCount);
+        Assert.Equal(copyAgain.Revision, atCapacity.Settings.Revision);
+    }
+
+    [Fact]
+    public async Task CopyWaitingBehindBankRemovalLeavesDestinationAndRevisionUnchanged()
+    {
+        await using var data = new WorkspaceData(api);
+        await data.SeedAsync();
+        using var owner = await data.LoginAsync(data.Owner);
+        var csrf = await CsrfAsync(owner);
+        var bank = await CreateBank(owner, csrf, data.Course.Id);
+        var source = await CreateQuestion(owner, csrf, bank.Id, BooleanQuestion());
+        await using var db = await api.OpenDbAsync();
+        var activity = await db.CourseActivities.SingleAsync(row => row.ModuleId == data.MainModule.Id && row.Type == ActivityType.Assessment);
+        activity.IsPublished = false;
+        await db.SaveChangesAsync();
+        var path = Detail(api.Encode(activity.Id)) + "/questions";
+        var before = await ReadAsync<AssessmentQuestionManagementResponse>(owner.GetAsync(path));
+
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var bankKey = DecodeId(bank.Id);
+        await db.Database.SqlQuery<long>($"""SELECT id AS "Value" FROM question_banks WHERE id = {bankKey} FOR UPDATE""").ToListAsync();
+        var removal = JsonAsync(owner, HttpMethod.Delete, Bank(bank.Id), csrf);
+        await ObserveBlockedCommand("%UPDATE question_banks%");
+        var copy = Conditional(owner, HttpMethod.Post, path + "/copy", csrf, before.Settings.Revision,
+            new { bankId = bank.Id, questionIds = new[] { source.Id }, points = 1 });
+        await ObserveBlockedCommand("%FROM question_banks%FOR UPDATE%");
+        await transaction.CommitAsync();
+        await ExpectAsync(removal, HttpStatusCode.NoContent);
+        await ExpectAsync(copy, HttpStatusCode.NotFound);
+        var after = await ReadAsync<AssessmentQuestionManagementResponse>(owner.GetAsync(path));
+        Assert.Equal(before.Settings.Revision, after.Settings.Revision);
+        Assert.Empty(after.Questions);
+    }
+
+    [Fact]
     public async Task SourceEditAndSoftRemovalsPreserveLocalCopyAndActiveAndRetainedAttempts()
     {
         const string grading = """
@@ -386,6 +520,15 @@ public sealed class QuestionBankManagementTests(WorkspaceApiFactory api)
 
     private static object BooleanQuestion(string prompt = "Choose False") =>
         new { type = "TrueFalse", prompt, content = new { correctAnswer = false } };
+    private static async Task<HttpResponseMessage> Conditional(HttpClient client, HttpMethod method, string path,
+        string? csrf, string revision, object? body = null)
+    {
+        using var request = new HttpRequestMessage(method, path);
+        request.Headers.Add("X-Assessment-Revision", revision);
+        if (csrf is not null) request.Headers.Add("X-CSRF-TOKEN", csrf);
+        if (body is not null) request.Content = JsonContent.Create(body);
+        return await client.SendAsync(request);
+    }
     private long DecodeId(string id) => Assert.Single(api.Sqids.Decode(id));
     private static string Bank(string id) => $"{Root}/{id}";
     private static string Questions(string id) => Bank(id) + "/questions";

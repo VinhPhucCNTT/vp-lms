@@ -94,6 +94,32 @@ internal static class AssessmentQuestionAuthoring
     internal static JsonElement? OwnerContent(AssessmentQuestion question) =>
         OwnerContent(question.QuestionType, question.QuestionData);
 
+    internal static AssessmentQuestion? CopySnapshot(Question source, long assessmentId, long? groupId, decimal points, int order)
+    {
+        if (!ValidateHeader(source.QuestionType.ToString(), source.Text).IsSuccess ||
+            OwnerContent(source.QuestionType, source.QuestionData) is not { } ownerContent)
+            return null;
+
+        // Validate using the existing choice IDs, then persist the source document verbatim.
+        var validated = ValidateContent(source.QuestionType, ownerContent, source.QuestionType, source.QuestionData);
+        if (validated.Value is not { } accepted)
+            return null;
+        using (accepted)
+        {
+            return new AssessmentQuestion
+            {
+                AssessmentId = assessmentId,
+                GroupId = groupId,
+                QuestionId = source.Id,
+                Text = source.Text,
+                QuestionType = source.QuestionType,
+                QuestionData = JsonDocument.Parse(source.QuestionData.RootElement.GetRawText()),
+                OrderIndex = order,
+                Points = points
+            };
+        }
+    }
+
     internal static JsonElement? OwnerContent(QuestionType type, JsonDocument data)
     {
         var content = ParticipationQuestion.Read(type, data);
@@ -106,7 +132,7 @@ internal static class AssessmentQuestionAuthoring
         return JsonSerializer.SerializeToElement(new { options = content.Options }, RequestJson);
     }
 
-    private static decimal? ReadPoints(JsonElement value)
+    internal static decimal? ReadPoints(JsonElement value)
     {
         if (value.ValueKind != JsonValueKind.Number)
             return null;

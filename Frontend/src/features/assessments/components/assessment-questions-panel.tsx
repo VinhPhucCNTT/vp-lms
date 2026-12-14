@@ -1,22 +1,25 @@
 import { useLayoutEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import {
-  contentMatches, inputFromQuestion, questionMatches, questionTypeLabels, type AuthoringType, type ManagedQuestion,
+  contentMatches, inputFromQuestion, questionMatches, questionTypeLabels, type AuthoringType, type ManagedQuestion, type ManagedQuestionGroup,
   type QuestionChange, type QuestionContent, type QuestionInput, type QuestionSnapshot,
 } from "../assessment-question-management-api";
 import { AssessmentQuestionForm } from "./assessment-question-form";
+import { AssessmentBankCopyDialog } from "./assessment-bank-copy-dialog";
+import { AssessmentGroupForm } from "./assessment-group-form";
 
 export type PendingQuestionChange = QuestionChange | "payloadUnavailable" | null;
-type Form = { key: number; initial?: QuestionInput; target?: { id: string; base: QuestionInput; revision: string } };
+type Form = { key: number; initial?: QuestionInput; target?: { row: ManagedQuestion; base: QuestionInput | null; revision: string } };
+type GroupAction = Extract<QuestionChange, { kind: "removeGroup" | "ungroup" }>;
 const reasonText = {
   attemptHistory: "Questions are permanently read-only because this assessment has attempt history.",
   published: "Questions are read-only while this assessment is published.",
-  grouped: "Questions and draw settings are read-only for grouped assessments.",
 };
 
 function typeLabel(type: string) {
@@ -38,7 +41,7 @@ function GradingContent({ content }: { content: QuestionContent }) {
 }
 
 function EditRecovery({ saved, change, onReview }: {
-  saved: QuestionInput; change: Extract<QuestionChange, { kind: "edit" }>; onReview?: (input: QuestionInput) => void;
+  saved: QuestionInput; change: Extract<QuestionChange, { kind: "edit" }> & { base: QuestionInput }; onReview?: (input: QuestionInput) => void;
 }) {
   const { base, input } = change;
   const promptChanged = input.prompt !== base.prompt;
@@ -86,29 +89,35 @@ function EditRecovery({ saved, change, onReview }: {
   </div>;
 }
 
-export function AssessmentQuestionsPanel({ snapshot, pending, disabled, busy, notice, error, onWrite, onDismiss, onRefresh, onDraftOpenChange }: {
-  snapshot: QuestionSnapshot; pending: PendingQuestionChange; disabled: boolean; busy: boolean; notice: string; error: string;
+export function AssessmentQuestionsPanel({ snapshot, pending, disabled, busy, notice, error, sessionId, onWrite, onDismiss, onRefresh, onDraftOpenChange }: {
+  snapshot: QuestionSnapshot; pending: PendingQuestionChange; disabled: boolean; busy: boolean; notice: string; error: string; sessionId: string;
   onWrite: (change: QuestionChange, retry?: boolean) => Promise<boolean>; onDismiss: () => void; onRefresh: () => void;
   onDraftOpenChange: (open: boolean) => void;
 }) {
-  const { questions, groups, settings, readOnlyReasons } = snapshot;
+  const { questions, settings, readOnlyReasons, isGrouped } = snapshot;
+  const groups = snapshot.groups.filter(group => !group.isDeleted);
   const [form, setForm] = useState<Form | null>(null);
   const [formKey, setFormKey] = useState(0);
   const [remove, setRemove] = useState<{ row: ManagedQuestion; revision: string } | null>(null);
+  const [groupForm, setGroupForm] = useState<{ group: ManagedQuestionGroup | null; revision: string } | null>(null);
+  const [groupAction, setGroupAction] = useState<GroupAction | null>(null);
+  const [newQuestionGroup, setNewQuestionGroup] = useState("");
+  const [copyRevision, setCopyRevision] = useState<string | null>(null);
   const canChange = !disabled && !busy && readOnlyReasons.length === 0;
   const canStart = canChange && pending === null;
-  const rowControls = canStart && !form;
+  const draftOpen = form !== null || groupForm !== null || groupAction !== null || copyRevision !== null || remove !== null;
+  const rowControls = canStart && !draftOpen;
 
-  useLayoutEffect(() => { onDraftOpenChange(form !== null); }, [form, onDraftOpenChange]);
+  useLayoutEffect(() => { onDraftOpenChange(draftOpen); }, [draftOpen, onDraftOpenChange]);
 
   function openForm(initial?: QuestionInput, target?: Form["target"]) {
     setFormKey(value => value + 1);
     setForm({ key: formKey + 1, initial, target });
+    setNewQuestionGroup("");
   }
 
-  function edit(row: ManagedQuestion, initial: QuestionInput) {
-    const base = inputFromQuestion(row);
-    if (base) openForm(initial, { id: row.id, base, revision: settings.revision });
+  function edit(row: ManagedQuestion, initial?: QuestionInput) {
+    openForm(initial, { row, base: inputFromQuestion(row), revision: settings.revision });
   }
 
   function confirmRemoval(row: ManagedQuestion) {
@@ -116,9 +125,10 @@ export function AssessmentQuestionsPanel({ snapshot, pending, disabled, busy, no
   }
 
   const candidateIds = pending && pending !== "payloadUnavailable" && pending.kind === "create"
-    ? questions.filter(row => !pending.previousIds.includes(row.id) && questionMatches(row, pending.input)).map(row => row.id)
+    ? questions.filter(row => !pending.previousIds.includes(row.id) && row.groupId === (pending.groupId ?? null) &&
+      questionMatches(row, pending.input)).map(row => row.id)
     : [];
-  const target = pending && pending !== "payloadUnavailable" && pending.kind !== "create"
+  const target = pending && pending !== "payloadUnavailable" && (pending.kind === "remove" || pending.kind === "edit" || pending.kind === "reorder")
     ? questions.find(row => row.id === (pending.kind === "remove" ? pending.row.id : pending.id)) : undefined;
   const editSaved = pending && pending !== "payloadUnavailable" && pending.kind === "edit" && target ? inputFromQuestion(target) : null;
   const editMatches = pending && pending !== "payloadUnavailable" && pending.kind === "edit" && target && questionMatches(target, pending.input);
@@ -130,27 +140,73 @@ export function AssessmentQuestionsPanel({ snapshot, pending, disabled, busy, no
       <div>
         <h2 id="assessment-questions-heading" className="text-xl font-semibold">Questions</h2>
         <p className="text-sm text-muted-foreground">
-          {snapshot.liveQuestionCount} {snapshot.liveQuestionCount === 1 ? "question" : "questions"}
-          {groups.length > 0 && snapshot.participationQuestionCount !== null && ` · ${snapshot.participationQuestionCount} per attempt`}
+          {snapshot.liveQuestionCount} {isGrouped ? "candidates" : snapshot.liveQuestionCount === 1 ? "question" : "questions"}
+          {isGrouped && (snapshot.participationQuestionCount === null ? " · Draw plan incomplete or invalid" :
+            ` · ${snapshot.participationQuestionCount} questions per attempt`)}
           {" · "}{snapshot.availablePoints === null ? "Available points unavailable" : `${snapshot.availablePoints} available points`}
         </p>
       </div>
-      <Button type="button" disabled={!rowControls || questions.length >= 100} onClick={() => openForm()}>Add question</Button>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" disabled={!rowControls || questions.length >= 100} onClick={() => openForm()}>Add question</Button>
+        <Button type="button" variant="outline" disabled={!rowControls || questions.length >= 100 || (isGrouped && groups.length === 0)}
+          onClick={() => setCopyRevision(settings.revision)}>Copy from bank</Button>
+      </div>
     </div>
     {readOnlyReasons.map(reason => <p key={reason} className="text-sm text-muted-foreground">{reasonText[reason]}</p>)}
     {readOnlyReasons.length === 0 && questions.length >= 100 && <p className="text-sm text-muted-foreground">
       This assessment has reached the 100-question limit.
     </p>}
     {snapshot.selectionIssue && <p className="text-sm text-muted-foreground">
-      The stored question set does not have a valid participation plan.
-      {readOnlyReasons.length === 0 && " Remove invalid rows individually or correct the set before adding questions."}
+      {snapshot.publicationIssue?.message ?? "The stored question set does not have a valid participation plan."}
     </p>}
-    {groups.length > 0 && <ul aria-label="Question groups" className="space-y-1 rounded-lg border p-3 text-sm">
-      {groups.map((group, index) => <li key={group.id}>
-        Group {index + 1}{group.isDeleted ? " (retained)" : ""} · {group.candidateCount} candidates · Draw {group.drawCount}
-        {" · "}{group.pointsPerQuestion} points per draw
-      </li>)}
-    </ul>}
+    {(isGrouped || readOnlyReasons.length === 0) && <div className="space-y-3 rounded-lg border p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-medium">Question groups</h3>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" size="sm" disabled={!rowControls || groups.length >= 100}
+            onClick={() => setGroupForm({ group: null, revision: settings.revision })}>Add group</Button>
+          {isGrouped && <Button type="button" variant="outline" size="sm" disabled={!rowControls}
+            onClick={() => setGroupAction({ kind: "ungroup", revision: settings.revision })}>Use ungrouped questions</Button>}
+        </div>
+      </div>
+      {!isGrouped && <p className="text-sm text-muted-foreground">Adding a group leaves existing questions unassigned until you choose a group for each one.</p>}
+      {isGrouped && <p className="text-sm text-muted-foreground">
+        {questions.filter(row => !groups.some(group => group.id === row.groupId)).length} candidates without a live group
+      </p>}
+      {groups.length > 0 && <ol aria-label="Question groups" className="space-y-2">
+        {groups.map((group, index) => <li key={group.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2 text-sm">
+          <div>
+            <p className="font-medium">Group {index + 1}</p>
+            <p>{group.candidateCount} candidates · Draw {group.drawCount} · {group.pointsPerQuestion} points per draw</p>
+            {group.candidateCount < group.drawCount && <p className="text-destructive">Needs {group.drawCount - group.candidateCount} more candidates.</p>}
+          </div>
+          {readOnlyReasons.length === 0 && <div className="flex flex-wrap gap-1">
+            <Button type="button" variant="outline" size="sm" disabled={!rowControls}
+              onClick={() => setGroupForm({ group, revision: settings.revision })}>Edit<span className="sr-only"> group {index + 1}</span></Button>
+            {(["up", "down"] as const).map(direction => {
+              const neighbor = groups[index + (direction === "up" ? -1 : 1)];
+              return <Button type="button" variant="ghost" size="sm" key={direction} disabled={!rowControls || !neighbor}
+                aria-label={`Move group ${index + 1} ${direction}`}
+                onClick={() => { if (neighbor) void onWrite({ kind: "reorderGroup", id: group.id, neighbor: neighbor.id, revision: settings.revision }); }}>
+                {direction === "up" ? "Up" : "Down"}
+              </Button>;
+            })}
+            {groups.length > 1 && <Button type="button" variant="ghost" size="sm" disabled={!rowControls}
+              onClick={() => setGroupAction({ kind: "removeGroup", id: group.id, revision: settings.revision })}>
+              Remove<span className="sr-only"> group {index + 1}</span>
+            </Button>}
+          </div>}
+        </li>)}
+      </ol>}
+      {groupForm && <div hidden={pending !== null}>
+        <AssessmentGroupForm initial={groupForm.group} disabled={!canStart} onCancel={() => setGroupForm(null)}
+          onSave={input => {
+            const { group, revision } = groupForm;
+            void onWrite(group ? { kind: "editGroup", id: group.id, input, revision } : { kind: "createGroup", input, revision })
+              .then(saved => { if (saved) setGroupForm(null); });
+          }} />
+      </div>}
+    </div>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {pending !== null && !busy && <div role="region" aria-label="Question recovery" className="space-y-3 rounded-lg border p-4 text-sm">
@@ -171,10 +227,10 @@ export function AssessmentQuestionsPanel({ snapshot, pending, disabled, busy, no
       </>}
       {pending !== "payloadUnavailable" && pending.kind === "edit" && <>
         {editMatches && <p>The saved question currently matches your edit.</p>}
-        {!editMatches && editSaved && target && <EditRecovery saved={editSaved} change={pending}
+        {!editMatches && editSaved && pending.base && target && <EditRecovery saved={editSaved} change={{ ...pending, base: pending.base }}
           onReview={canChange ? input => { onDismiss(); edit(target, input); } : undefined} />}
-        {!editMatches && !editSaved && <div>
-          <p>The target is unavailable for editing. Your intended question is still available for review.</p>
+        {!editMatches && (!editSaved || !pending.base) && <div>
+          <p>Review your submitted values against the saved question.</p>
           <p className="whitespace-pre-wrap break-words">{pending.input.prompt} · {pending.input.points} points</p>
           <GradingContent content={pending.input.content} />
         </div>}
@@ -190,6 +246,13 @@ export function AssessmentQuestionsPanel({ snapshot, pending, disabled, busy, no
         {reorderMatches ? "The two questions are currently in the requested order." :
           "The previous move is unconfirmed. Review the current neighbors and choose a move again if needed."}
       </p>}
+      {pending !== "payloadUnavailable" && pending.kind === "copy" && <>
+        <p>Review the saved list before starting a separate copy. The original selection has {pending.input.questionIds.length} questions.</p>
+        {canChange && settings.revision === pending.revision && <Button type="button" variant="outline"
+          onClick={() => void onWrite(pending, true)}>Retry original copy</Button>}
+      </>}
+      {pending !== "payloadUnavailable" && ["createGroup", "editGroup", "removeGroup", "reorderGroup", "membership", "ungroup"].includes(pending.kind) &&
+        <p>Review the saved groups and memberships before making another change.</p>}
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" disabled={disabled} onClick={onRefresh}>Check saved questions</Button>
         {pending !== "payloadUnavailable" && pending.kind === "create" && canChange &&
@@ -200,19 +263,30 @@ export function AssessmentQuestionsPanel({ snapshot, pending, disabled, busy, no
         <Button type="button" variant="ghost" disabled={disabled} onClick={() => {
           onDismiss();
           setForm(null);
+          setGroupForm(null);
         }}>{pending !== "payloadUnavailable" && pending.kind === "create"
           ? "Dismiss unresolved creation" : "Finish reviewing"}</Button>
       </div>
     </div>}
     {form && <div hidden={pending !== null}><AssessmentQuestionForm key={form.key} initial={form.initial} editing={!!form.target}
+      defaultPrompt={form.target?.row.prompt} defaultPoints={form.target?.row.points} grouped={isGrouped}
+      grouping={isGrouped && !form.target && <div className="space-y-2">
+        <Label htmlFor="new-assessment-question-group">Question group</Label>
+        <select id="new-assessment-question-group" className="block min-h-9 rounded-md border bg-background px-3 text-sm"
+          value={newQuestionGroup} onChange={event => setNewQuestionGroup(event.target.value)}>
+          <option value="">Unassigned</option>
+          {groups.map((group, index) => <option key={group.id} value={group.id}>Group {index + 1}</option>)}
+        </select>
+      </div>}
       disabled={!canStart} onCancel={() => setForm(null)} onSave={input => {
         if (!canStart) return;
         const edit = form.target;
-        const current = edit && questions.find(row => row.id === edit.id);
+        const current = edit && questions.find(row => row.id === edit.row.id);
         // The base comes from an owner snapshot, including all persisted option IDs.
         const change: QuestionChange = edit
-          ? { kind: "edit", ...edit, input, revision: current && questionMatches(current, edit.base) ? settings.revision : edit.revision }
-          : { kind: "create", revision: settings.revision, input, previousIds: questions.map(row => row.id) };
+          ? { kind: "edit", id: edit.row.id, base: edit.base, input,
+              revision: current && edit.base && questionMatches(current, edit.base) ? settings.revision : edit.revision }
+          : { kind: "create", revision: settings.revision, input, previousIds: questions.map(row => row.id), groupId: newQuestionGroup || null };
         void onWrite(change).then(saved => { if (saved) setForm(null); });
       }} /></div>}
     {questions.length === 0 ? <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">No saved questions yet.</p> :
@@ -224,9 +298,10 @@ export function AssessmentQuestionsPanel({ snapshot, pending, disabled, busy, no
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-medium">Question {index + 1}</span>
               <Badge variant="outline">{typeLabel(row.type)}</Badge>
-              <Badge variant="outline">{row.points} points</Badge>
+              <Badge variant="outline">{row.points} {isGrouped ? "local points" : "points"}</Badge>
               {row.bankLinked && <Badge variant="outline">Bank copy</Badge>}
-              {groupIndex >= 0 && <Badge variant="outline">Group {groupIndex + 1}</Badge>}
+              {isGrouped && <Badge variant="outline">{groupIndex >= 0 ? `Group ${groupIndex + 1} · ${groups[groupIndex].pointsPerQuestion} points per draw`
+                : row.groupId ? "Unavailable group" : "Unassigned"}</Badge>}
             </div>
             <p className="whitespace-pre-wrap break-words">{row.prompt || "No saved prompt."}</p>
             {row.content ? <details className="space-y-1 text-sm">
@@ -234,8 +309,17 @@ export function AssessmentQuestionsPanel({ snapshot, pending, disabled, busy, no
               <GradingContent content={row.content} />
             </details> : <p className="text-sm text-muted-foreground">Unsupported or invalid grading content.</p>}
             {readOnlyReasons.length === 0 && <div className="flex flex-wrap gap-2">
-              <Button type="button" variant="outline" size="sm" disabled={!rowControls || !input}
-                onClick={() => { if (input) edit(row, input); }}>Edit<span className="sr-only"> question {index + 1}</span></Button>
+              <Button type="button" variant="outline" size="sm" disabled={!rowControls}
+                onClick={() => edit(row, input ?? undefined)}>{input ? "Edit" : "Replace grading content"}<span className="sr-only"> question {index + 1}</span></Button>
+              {isGrouped && groups.length > 0 && <select aria-label={`Group for question ${index + 1}`}
+                className="rounded-md border bg-background px-2 text-sm" disabled={!rowControls}
+                value={groupIndex >= 0 ? row.groupId ?? "" : row.groupId ? "unavailable" : ""}
+                onChange={event => void onWrite({ kind: "membership", revision: settings.revision,
+                  questionIds: [row.id], groupId: event.target.value || null })}>
+                <option value="">Unassigned</option>
+                {row.groupId && groupIndex < 0 && <option value="unavailable" disabled>Unavailable group</option>}
+                {groups.map((group, index) => <option key={group.id} value={group.id}>Group {index + 1}</option>)}
+              </select>}
               {(["up", "down"] as const).map(direction => {
                 const neighbor = questions[index + (direction === "up" ? -1 : 1)];
                 return <Button type="button" variant="ghost" size="sm" key={direction} disabled={!rowControls || !neighbor}
@@ -263,6 +347,28 @@ export function AssessmentQuestionsPanel({ snapshot, pending, disabled, busy, no
           <AlertDialogAction disabled={!canStart} onClick={() => {
             if (remove) void onWrite({ kind: "remove", ...remove });
           }}>Remove question</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+    {copyRevision && <AssessmentBankCopyDialog sessionId={sessionId} grouped={isGrouped} groups={groups}
+      disabled={!canStart} limit={Math.min(20, 100 - questions.length)} onClose={() => setCopyRevision(null)}
+      onCopy={input => {
+        setCopyRevision(null);
+        void onWrite({ kind: "copy", revision: copyRevision, input });
+      }} />}
+    <AlertDialog open={groupAction !== null && !disabled} onOpenChange={open => { if (!open) setGroupAction(null); }}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{groupAction?.kind === "ungroup" ? "Use ungrouped questions?" : "Remove group?"}</AlertDialogTitle>
+          <AlertDialogDescription>{groupAction?.kind === "ungroup"
+            ? "All groups will be removed. The questions retain their order and local points, which will apply to every ungrouped attempt."
+            : "The group will be removed. Its questions stay in the assessment as unassigned candidates."}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction disabled={!canStart} onClick={() => { if (groupAction) void onWrite(groupAction); }}>
+            {groupAction?.kind === "ungroup" ? "Use ungrouped questions" : "Remove group"}
+          </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

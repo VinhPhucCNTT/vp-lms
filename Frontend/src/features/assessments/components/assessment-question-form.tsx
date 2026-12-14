@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -32,7 +32,7 @@ function trim(text: string) {
   return text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
 }
 
-function readPoints(text: string) {
+export function readAuthoringPoints(text: string) {
   const points = Number(text);
   if (!/^(?:\d+|\d*\.\d{1,2})$/.test(text) || points < 0.01 || points > 999.99)
     throw new Error("Enter points from 0.01 to 999.99 with up to two decimal places.");
@@ -65,7 +65,10 @@ function inputFrom(draft: Draft, prompt: string): AuthoredQuestionInput {
 }
 
 type FormState = { editing: boolean; disabled: boolean; onCancel: () => void };
-type AssessmentForm = FormState & { initial?: QuestionInput; onSave: (input: QuestionInput) => void };
+type AssessmentForm = FormState & {
+  initial?: QuestionInput; defaultPrompt?: string; defaultPoints?: number;
+  grouping?: ReactNode; grouped?: boolean; onSave: (input: QuestionInput) => void;
+};
 type BankForm = FormState & { initial?: AuthoredQuestionInput; onSave: (input: AuthoredQuestionInput) => void };
 
 export function AssessmentQuestionForm(props: AssessmentForm) {
@@ -79,7 +82,9 @@ export function BankQuestionForm(props: BankForm) {
 function QuestionAuthoringForm(props: (AssessmentForm & { mode: "assessment" }) | (BankForm & { mode: "bank" })) {
   const { initial, editing, disabled, onCancel } = props;
   const prefix = useId();
-  const [draft, setDraft] = useState(() => draftFrom(initial));
+  const [draft, setDraft] = useState(() => initial || props.mode === "bank" ? draftFrom(initial) : {
+    ...draftFrom(), prompt: props.defaultPrompt ?? "", points: String(props.defaultPoints ?? 1),
+  });
   const [error, setError] = useState("");
   const choices = draft.type === "MultipleChoice" || draft.type === "MultipleSelect";
   const patch = (change: Partial<Draft>) => setDraft(current => ({ ...current, ...change }));
@@ -98,7 +103,7 @@ function QuestionAuthoringForm(props: (AssessmentForm & { mode: "assessment" }) 
       if (!prompt || prompt.length > 4000 || prompt.includes("\0")) throw new Error("Enter a prompt of up to 4,000 characters.");
       setError("");
       if (props.mode === "assessment") {
-        const points = readPoints(draft.points);
+        const points = readAuthoringPoints(draft.points);
         props.onSave({ ...inputFrom(draft, prompt), points });
       } else {
         props.onSave(inputFrom(draft, prompt));
@@ -126,11 +131,15 @@ function QuestionAuthoringForm(props: (AssessmentForm & { mode: "assessment" }) 
           </select>
         </div>
         {props.mode === "assessment" && <div className="space-y-2">
-          <Label htmlFor={prefix + "-points"}>Points</Label>
+          <Label htmlFor={prefix + "-points"}>{props.grouped ? "Local points" : "Points"}</Label>
           <Input id={prefix + "-points"} inputMode="decimal" value={draft.points} className="w-28"
             onChange={event => patch({ points: event.target.value })} />
         </div>}
+        {props.mode === "assessment" && props.grouping}
       </div>
+      {props.mode === "assessment" && props.grouped && <p className="text-sm text-muted-foreground">
+        Local points are used for ungrouped attempts. Grouped attempts use points per draw.
+      </p>}
       <div className="space-y-2">
         <Label htmlFor={prefix + "-prompt"}>Prompt</Label>
         <Textarea id={prefix + "-prompt"} maxLength={4000} value={draft.prompt}
