@@ -44,7 +44,9 @@ public class ActivityService(
         .Where(a => a.Type != ActivityType.Lesson || (a.Lesson != null && a.Assignment == null &&
             a.Assessment == null && a.Problem == null))
         .Where(a => a.Type != ActivityType.Assignment || (a.Assignment != null && a.Lesson == null &&
-            a.Assessment == null && a.Problem == null)));
+            a.Assessment == null && a.Problem == null))
+        .Where(a => a.Type != ActivityType.Problem || (a.Problem != null && !a.Problem.IsDeleted &&
+            a.Lesson == null && a.Assignment == null && a.Assessment == null)));
 
     internal static IQueryable<CourseActivity> WithValidAssessmentAssociations(IQueryable<CourseActivity> activities) =>
         activities.Where(a => a.Type != ActivityType.Assessment || (a.Assessment != null && !a.Assessment.IsDeleted &&

@@ -13,6 +13,8 @@ import { ErrorState, LoadingState } from "@/shared/components/api-states";
 import { MarkdownContent } from "@/shared/components/markdown-content";
 import { ModuleAssignmentAuthoring, type AssignmentSelection } from "./module-assignment-authoring";
 import { ModuleAssessmentCreation } from "./module-assessment-creation";
+import { ModuleCodingCreation } from "./module-coding-creation";
+import { codingEditorPath } from "../api/coding-management-api";
 import {
   lessonCreationSchema, lessonManagementApi, lessonTextSchema, maxMarkdownLength,
   type LessonText, type ManagedActivityPage, type ManagedLesson,
@@ -95,18 +97,20 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
   const [assignmentNeedsAttention, setAssignmentNeedsAttention] = useState(false);
   const [assessmentBusy, setAssessmentBusy] = useState(false);
   const [assessmentNeedsAttention, setAssessmentNeedsAttention] = useState(false);
-  const [createForm, setCreateForm] = useState<"lesson" | "assignment" | "assessment" | null>(null);
+  const [codingBusy, setCodingBusy] = useState(false);
+  const [codingNeedsAttention, setCodingNeedsAttention] = useState(false);
+  const [createForm, setCreateForm] = useState<"lesson" | "assignment" | "assessment" | "coding" | null>(null);
   const [assignmentSelection, setAssignmentSelection] = useState<AssignmentSelection>(null);
   const mounted = useRef(false);
   const inFlight = useRef(false);
   const listRead = useRef<AbortController | null>(null);
   const active = useCallback(() => mounted.current && getToken() === token, [token]);
-  const disabled = parentBusy || busy || assignmentBusy || assessmentBusy;
+  const disabled = parentBusy || busy || assignmentBusy || assessmentBusy || codingBusy;
   const writesBlocked = disabled || unconfirmed;
 
   useLayoutEffect(() => {
-    onRecoveryChange(!!pending || unconfirmed || assignmentNeedsAttention || assessmentNeedsAttention);
-  }, [pending, unconfirmed, assignmentNeedsAttention, assessmentNeedsAttention, onRecoveryChange]);
+    onRecoveryChange(!!pending || unconfirmed || assignmentNeedsAttention || assessmentNeedsAttention || codingNeedsAttention);
+  }, [pending, unconfirmed, assignmentNeedsAttention, assessmentNeedsAttention, codingNeedsAttention, onRecoveryChange]);
 
   useLayoutEffect(() => {
     if (createForm) document.getElementById(`new-${createForm}-title`)?.focus();
@@ -345,6 +349,9 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
   const assessmentEditorPath = (id: string) => `/instructor/assessments/manage/${encodeURIComponent(id)}?${new URLSearchParams({
     course: courseId, module: moduleId, modulePage: String(modulePage), activityPage: String(page),
   })}`;
+  const codingPath = (id: string) => codingEditorPath(id, new URLSearchParams({
+    course: courseId, module: moduleId, modulePage: String(modulePage), activityPage: String(page),
+  }));
 
   return <section className="space-y-4 border-s-2 border-primary/30 ps-3 sm:ps-4" aria-label="Module activities">
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -362,14 +369,12 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
           aria-controls="new-assessment-form" onClick={() => setCreateForm(createForm === "assessment" ? null : "assessment")}>
           {createForm === "assessment" ? "Hide assessment form" : <><PlusIcon aria-hidden="true" /> Add assessment</>}
         </Button>
-        <Button type="button" size="sm" variant="outline" disabled aria-describedby="activity-authoring-unavailable">
-          <PlusIcon aria-hidden="true" /> Add coding problem
+        <Button type="button" size="sm" variant="outline" disabled={disabled} aria-expanded={createForm === "coding"}
+          aria-controls="new-coding-form" onClick={() => setCreateForm(createForm === "coding" ? null : "coding")}>
+          {createForm === "coding" ? "Hide coding problem form" : <><PlusIcon aria-hidden="true" /> Add coding problem</>}
         </Button>
       </div>
     </div>
-    <p id="activity-authoring-unavailable" className="text-xs text-muted-foreground">
-      Coding problem authoring is unavailable in course content.
-    </p>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!stored && <p role="status" className="text-sm text-muted-foreground">
@@ -418,8 +423,9 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
           {row.type === ActivityType.Assessment && (writesBlocked ?
             <Button type="button" size="sm" variant="outline" disabled>Open assessment</Button> :
             <Button asChild size="sm" variant="outline"><Link to={assessmentEditorPath(row.id)}>Open assessment</Link></Button>)}
-          {row.type === ActivityType.Problem && <Button type="button" size="sm" variant="outline" disabled
-            aria-describedby="activity-authoring-unavailable">Open problem</Button>}
+          {row.type === ActivityType.Problem && (writesBlocked ?
+            <Button type="button" size="sm" variant="outline" disabled>Open problem</Button> :
+            <Button asChild size="sm" variant="outline"><Link to={codingPath(row.id)}>Open problem</Link></Button>)}
         </li>;
       })}
     </ul>}
@@ -429,7 +435,7 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
       <Button type="button" variant="outline" disabled={disabled || loading || page >= pages} onClick={() => setPage(page + 1)}>Next</Button>
     </nav>}
     <ModuleAssignmentAuthoring courseId={courseId} moduleId={moduleId} accountId={accountId} token={token}
-      disabled={parentBusy || busy || assessmentBusy || unconfirmed} parentsPublished={parentsPublished} selection={assignmentSelection}
+      disabled={parentBusy || busy || assessmentBusy || codingBusy || unconfirmed} parentsPublished={parentsPublished} selection={assignmentSelection}
       createOpen={createForm === "assignment"} onCloseCreate={() => setCreateForm(null)}
       onOpenCreated={(id) => {
         if (!selectedId && !assignmentSelection) selectAssignment({ id });
@@ -439,9 +445,16 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
         if (created) onCreationConfirmed();
       }} />
     <ModuleAssessmentCreation moduleId={moduleId} courseId={courseId} accountId={accountId} token={token}
-      disabled={parentBusy || busy || assignmentBusy || unconfirmed} open={createForm === "assessment"}
+      disabled={parentBusy || busy || assignmentBusy || codingBusy || unconfirmed} open={createForm === "assessment"}
       onClose={() => setCreateForm(null)} editorPath={assessmentEditorPath} onBusy={setAssessmentBusy}
       onRecoveryChange={setAssessmentNeedsAttention} onSaved={(created) => {
+        void refresh();
+        if (created) onCreationConfirmed();
+      }} />
+    <ModuleCodingCreation moduleId={moduleId} courseId={courseId} token={token}
+      disabled={parentBusy || busy || assignmentBusy || assessmentBusy || unconfirmed} open={createForm === "coding"}
+      onClose={() => setCreateForm(null)} editorPath={codingPath} onBusy={setCodingBusy}
+      onRecoveryChange={setCodingNeedsAttention} onSaved={(created) => {
         void refresh();
         if (created) onCreationConfirmed();
       }} />

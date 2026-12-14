@@ -9,7 +9,12 @@ public static class CodingProblemEndpoints
     public static void AddCodingProblemEndpoints(this IEndpointRouteBuilder route)
     {
         var group = route.MapGroup("/api/coding-problems").WithTags("Coding Problems")
-            .RequireAuthorization(policy => policy.RequireRole(nameof(UserRoles.Student)));
+            .RequireAuthorization(policy => policy.RequireRole(nameof(UserRoles.Student)))
+            .AddEndpointFilter((context, next) =>
+            {
+                context.HttpContext.Response.Headers.CacheControl = "private, no-store";
+                return next(context);
+            });
 
         group.MapGet("/{activityId}", async (string activityId, SqidsEncoder<long> sqids,
             ICodingProblemService service, CancellationToken ct) =>

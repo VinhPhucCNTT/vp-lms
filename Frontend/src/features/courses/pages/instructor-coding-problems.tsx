@@ -1,80 +1,54 @@
-import { useState } from "react";
-import { SearchIcon } from "lucide-react";
-import { Input } from "@/components/ui/input";
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
-import { Card } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { PageHeader } from "@/shared/components/page-header";
-import { EmptyState } from "@/shared/components/api-states";
-import { problems } from "@/shared/data/problems";
+import { Button } from "@/components/ui/button";
+import { getApiSession } from "@/lib/api-session";
+import { codingEditorPath, codingManagementApi } from "../api/coding-management-api";
 
-const difficultyVariants = { easy: "success", medium: "warning", hard: "destructive" } as const;
-
-// This read-only instructor catalog uses local fixtures. Student judging uses its own API-backed routes.
 export function InstructorCodingProblems() {
-  const [search, setSearch] = useState("");
-  const [difficulty, setDifficulty] = useState("all");
-  const query = search.trim().toLowerCase();
-  const filteredProblems = problems.filter((problem) =>
-    (difficulty === "all" || problem.difficulty === difficulty) &&
-    (problem.title.toLowerCase().includes(query) || problem.tags.some((tag) => tag.toLowerCase().includes(query)))
-  );
+  const session = getApiSession();
+  return session ? <OwnedCatalog key={session.id} sessionId={session.id} /> : null;
+}
 
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Coding Problems"
-        description="Browse a read-only catalog of sample problems."
-        breadcrumbs={[{ label: "Dashboard", href: "/instructor" }, { label: "Coding Problems" }]}
-        actions={<Badge variant="outline">Interface prototype · Sample data</Badge>}
-      />
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative min-w-48 max-w-md flex-1">
-          <SearchIcon className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input aria-label="Search sample problems" placeholder="Search problems or tags..." value={search}
-            onChange={(event) => setSearch(event.target.value)} className="pl-9" />
+function OwnedCatalog({ sessionId }: { sessionId: string }) {
+  const [page, setPage] = useState(1);
+  const [retry, setRetry] = useState(0);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof codingManagementApi.list>> | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    const active = () => !controller.signal.aborted && getApiSession()?.id === sessionId;
+    setError("");
+    codingManagementApi.list(page, sessionId, controller.signal).then((response) => {
+      if (active()) setResult(response);
+    }).catch((failure: unknown) => {
+      if (active()) setError(failure instanceof Error ? failure.message : "Could not load coding problems.");
+    });
+    return () => controller.abort();
+  }, [page, retry, sessionId]);
+
+  const current = result?.pageNumber === page && !error ? result : null;
+  const pages = Math.max(1, Math.ceil((current?.maxCount ?? 0) / (current?.pageSize ?? 10)));
+  return <div className="space-y-5">
+    <h1 className="text-2xl font-semibold">Coding Problems</h1>
+    <p className="text-sm text-muted-foreground">Create problems from the Activities panel in an owned module.</p>
+    {error && <div role="alert" className="space-y-2"><p>{error}</p><Button onClick={() => setRetry(retry + 1)}>Retry</Button></div>}
+    {!current && !error && <p role="status">Loading coding problems…</p>}
+    {current?.data.length === 0 && <p>No coding problems on this page.</p>}
+    <ul className="divide-y rounded-md border empty:hidden">
+      {current?.data.map((row) => <li key={row.id} className="flex flex-wrap items-center gap-3 p-4">
+        <div className="min-w-40 flex-1">
+          <p className="font-medium">{row.title}</p>
+          <p className="text-sm text-muted-foreground">{row.courseTitle} · {row.moduleTitle} · {row.difficulty}</p>
         </div>
-        <Select value={difficulty} onValueChange={setDifficulty}>
-          <SelectTrigger className="w-40" aria-label="Problem difficulty"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All difficulties</SelectItem>
-            <SelectItem value="easy">Easy</SelectItem>
-            <SelectItem value="medium">Medium</SelectItem>
-            <SelectItem value="hard">Hard</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
-      {filteredProblems.length === 0 ? (
-        <EmptyState message="No sample problems match your filters." />
-      ) : (
-        <Card>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Title</TableHead>
-                <TableHead>Difficulty</TableHead>
-                <TableHead>Examples</TableHead>
-                <TableHead>Tags</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {filteredProblems.map((problem) => (
-                <TableRow key={problem.id}>
-                  <TableCell className="font-medium">{problem.title}</TableCell>
-                  <TableCell><Badge variant={difficultyVariants[problem.difficulty]} className="capitalize">{problem.difficulty}</Badge></TableCell>
-                  <TableCell className="text-muted-foreground">{problem.examples.length}</TableCell>
-                  <TableCell>
-                    <div className="flex flex-wrap gap-1">
-                      {problem.tags.map((tag) => <Badge key={tag} variant="outline">{tag}</Badge>)}
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </Card>
-      )}
-    </div>
-  );
+        <Badge variant={row.isPublished ? "success" : "outline"}>{row.isPublished ? "Published" : "Unpublished"}</Badge>
+        <Button asChild variant="outline"><Link to={codingEditorPath(row.id)}>Open problem</Link></Button>
+      </li>)}
+    </ul>
+    {(page > 1 || pages > 1) && <nav className="flex items-center gap-3" aria-label="Coding problem pages">
+      <Button variant="outline" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</Button>
+      <span className="text-sm">Page {page}</span>
+      <Button variant="outline" disabled={!current || page >= pages} onClick={() => setPage(page + 1)}>Next</Button>
+    </nav>}
+  </div>;
 }

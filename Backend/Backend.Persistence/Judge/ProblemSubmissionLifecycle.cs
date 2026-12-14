@@ -21,10 +21,9 @@ public sealed class ProblemSubmissionLifecycle
     }
 
     // The API authorizes the student and resolves the activity and trusted profile before admission.
-    public async Task<JudgeAdmission?> AdmitAsync(long studentId, long problemId, long profileId, string source, CancellationToken ct)
+    public async Task<JudgeAdmission?> AdmitAsync(AppDbContext db, long studentId, long problemId, long profileId, string source, CancellationToken ct)
     {
         await RecoverExpiredAsync(studentId, null, ct);
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
         var now = await db.Database.SqlQuery<DateTime>($"""SELECT clock_timestamp() AS "Value" """).SingleAsync(ct);
         var submission = new ProblemSubmission
         {

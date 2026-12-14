@@ -23,6 +23,7 @@ import { InstructorCourses } from "@/features/courses/pages/instructor-courses";
 import { InstructorCourseDetail } from "@/features/courses/pages/instructor-course-detail";
 import { InstructorSubmissions } from "@/features/courses/pages/instructor-submissions";
 import { InstructorCodingProblems } from "@/features/courses/pages/instructor-coding-problems";
+import { InstructorCodingEditor } from "@/features/courses/pages/instructor-coding-editor";
 
 import { StudentAssignments } from "@/features/assignments/pages/student-assignments";
 import { StudentAssignmentDetailPage } from "@/features/assignments/pages/student-assignment-detail";
@@ -91,6 +92,7 @@ function App() {
                   <Route path="question-banks" element={<QuestionBankList />} />
                   <Route path="question-banks/:bankId" element={<QuestionBankDetail />} />
                   <Route path="coding-problems" element={<InstructorCodingProblems />} />
+                  <Route path="coding-problems/manage/:activityId" element={<InstructorCodingEditor />} />
                 </Route>
               </Route>
               <Route element={<AdminRoute />}>

@@ -1,9 +1,13 @@
 using Backend.Api.Core.Types;
 using Backend.Api.Services.Assessments;
+using Backend.Api.Services.Content;
 using Backend.Api.Services.Development;
 using Backend.Persistence.Data;
 using Backend.Persistence.Entities.Assessments;
+using Backend.Persistence.Entities.Content;
 using Backend.Persistence.Entities.Courses;
+using Backend.Persistence.Entities.Judge;
+using Backend.Persistence.Judge;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -91,6 +95,7 @@ public sealed class LessonMigrationTests
                 else
                     await AssertWelcomeQuizPreservedAsync(db, services);
                 await AssertProgrammingAssessmentsPreservedAsync(db, services, removePassword: upgrade);
+                await AssertCodingFixturePreservedAsync(db, services);
             }
             finally
             {
@@ -102,6 +107,59 @@ public sealed class LessonMigrationTests
             await using var drop = new NpgsqlCommand($"DROP SCHEMA {schema} CASCADE", connection);
             await drop.ExecuteNonQueryAsync();
         }
+    }
+
+    private static async Task AssertCodingFixturePreservedAsync(AppDbContext db, IServiceProvider services)
+    {
+        var problem = await db.CodingProblems.SingleAsync(row => row.Activity.Title == "Add Two Numbers");
+        var profile = await db.CompilerProfiles.Where(TrustedCompilerProfiles.Eligible)
+            .SingleAsync(row => row.ProblemId == problem.Id);
+        var cases = await db.ProblemTestCases.Where(row => row.ProblemId == problem.Id).OrderBy(row => row.OrderIndex).ToArrayAsync();
+        Assert.Equal(2, cases.Length);
+        Assert.True(cases[0].IsVisible);
+        Assert.False(cases[1].IsVisible);
+        cases[0].OrderIndex = 4;
+        cases[0].Input = "edited";
+        cases[0].IsVisible = false;
+        db.ProblemTestCases.Remove(cases[1]);
+        var student = await db.Users.SingleAsync(row => row.Email == "dev.student@vp-lms.local");
+        db.ProblemSubmissions.Add(new()
+        {
+            ProblemId = problem.Id, UserId = student.Id, ProfileId = profile.Id,
+            SubmittedCode = "print(0)", Status = SubmissionStatus.SystemError, IsDeleted = true
+        });
+        await db.SaveChangesAsync();
+        await DevelopmentDataSeeder.SeedAsync(services);
+        var retained = Assert.Single(await db.ProblemTestCases.AsNoTracking().Where(row => row.ProblemId == problem.Id).ToListAsync());
+        Assert.Equal(cases[0].Id, retained.Id);
+        Assert.Equal((4, "edited", false), (retained.OrderIndex, retained.Input, retained.IsVisible));
+        Assert.Equal(profile.Id, await db.CompilerProfiles.Where(TrustedCompilerProfiles.Eligible)
+            .Where(row => row.ProblemId == problem.Id).Select(row => row.Id).SingleAsync());
+
+        var activity = await db.CourseActivities.SingleAsync(row => row.Id == problem.ActivityId);
+        activity.Title = "Renamed coding fixture";
+        var last = await db.CourseActivities.Where(row => row.ModuleId == activity.ModuleId).MaxAsync(row => row.OrderIndex);
+        var authored = new CodingProblem
+        {
+            Activity = new()
+            {
+                ModuleId = activity.ModuleId, Type = ActivityType.Problem, Title = "Add Two Numbers",
+                CreationOperationId = Guid.NewGuid(), OrderIndex = last + 1
+            },
+            FunctionSignature = "", ProblemStatementMarkdown = "Instructor Markdown"
+        };
+        db.CodingProblems.Add(authored);
+        await db.SaveChangesAsync();
+        await DevelopmentDataSeeder.SeedAsync(services);
+        Assert.Empty(await db.ProblemTestCases.IgnoreQueryFilters().Where(row => row.ProblemId == authored.Id).ToListAsync());
+        Assert.Empty(await db.CompilerProfiles.IgnoreQueryFilters().Where(row => row.ProblemId == authored.Id).ToListAsync());
+
+        var compiler = await db.Compilers.SingleAsync(row => row.Id == profile.CompilerId);
+        compiler.Version = "conflicting definition";
+        await db.SaveChangesAsync();
+        Assert.Null(await ApprovedPythonProfile.ProvisionAsync(db, CancellationToken.None));
+        Assert.Equal("conflicting definition", await db.Compilers.AsNoTracking().Where(row => row.Id == compiler.Id)
+            .Select(row => row.Version).SingleAsync());
     }
 
     private static async Task AssertProgrammingAssessmentsPreservedAsync(AppDbContext db, IServiceProvider services, bool removePassword)

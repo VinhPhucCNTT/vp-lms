@@ -1,3 +1,4 @@
+using System.Data;
 using Backend.Api.Core.Authorization;
 using Backend.Api.Core.Types;
 using Backend.Api.Services.Common;
@@ -21,6 +22,7 @@ public sealed class CodingProblemService(
     public async Task<CodingProblemResponse?> GetAsync(long activityId, CancellationToken ct)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         var problem = await StudentCodingProblemAccess.Query(db, currentUser.UserId)
             .Where(problem => problem.ActivityId == activityId)
             .Select(problem => new

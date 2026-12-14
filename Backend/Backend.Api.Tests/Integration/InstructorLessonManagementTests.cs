@@ -37,7 +37,11 @@ public sealed class InstructorLessonManagementTests(WorkspaceApiFactory api)
             {
                 ActivityId = data.SecondActivity.Id, SubmissionType = SubmissionType.Text, InstructionsMD = "Assignment"
             });
-            module.Activities.Add(new CourseActivity { Title = "Draft problem", Type = ActivityType.Problem, OrderIndex = 21 });
+            module.Activities.Add(new CourseActivity
+            {
+                Title = "Draft problem", Type = ActivityType.Problem, OrderIndex = 21,
+                Problem = new CodingProblem { ProblemStatementMarkdown = "", FunctionSignature = "" }
+            });
             module.Activities.Add(new CourseActivity
             {
                 Title = "Draft lesson", Type = ActivityType.Lesson, OrderIndex = 22,

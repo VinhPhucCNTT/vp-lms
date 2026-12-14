@@ -5,6 +5,7 @@ using Backend.Api.Core.Authorization;
 using Backend.Api.Core.Common;
 using Backend.Api.Core.Types;
 using Backend.Api.Services.Common;
+using Backend.Api.Services.Content;
 using Backend.Persistence.Data;
 using Backend.Persistence.Entities.Judge;
 using Backend.Persistence.Judge;
@@ -76,7 +77,9 @@ public sealed class ProblemSubmissionService(
     {
         if (publisher is null)
         {
-            var (_, error) = await ValidateAdmissionAsync(activityId, profileId, source, ct);
+            await using var db = await dbFactory.CreateDbContextAsync(ct);
+            await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+            var (_, error) = await ValidateAdmissionAsync(db, activityId, profileId, source, ct);
             return Result.Failure<DispatchReceipt>(error ?? new Error(UnavailableCode,
                 "Code judging is temporarily unavailable. No submission was created."));
         }
@@ -108,20 +111,24 @@ public sealed class ProblemSubmissionService(
 
     internal async Task<Result<JudgeAdmission>> AdmitAsync(long activityId, long profileId, string? source, CancellationToken ct)
     {
-        var (problemId, error) = await ValidateAdmissionAsync(activityId, profileId, source, ct);
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await CodingProblemLock.AcquireAsync(db, activityId, shared: true, ct);
+        var (problemId, error) = await ValidateAdmissionAsync(db, activityId, profileId, source, ct);
         if (error is not null)
             return Result.Failure<JudgeAdmission>(error);
 
-        var admission = await new ProblemSubmissionLifecycle(dbFactory).AdmitAsync(currentUser.UserId, problemId, profileId, source!, ct);
+        var admission = await new ProblemSubmissionLifecycle(dbFactory).AdmitAsync(db, currentUser.UserId, problemId, profileId, source!, ct);
+        if (admission is not null)
+            await transaction.CommitAsync(ct);
         return admission is null
             ? Result.Failure<JudgeAdmission>(ActiveSubmissionCode, "You already have a submission being judged.")
             : Result.Success(admission);
     }
 
     private async Task<(long ProblemId, Error? Error)> ValidateAdmissionAsync(
-        long activityId, long profileId, string? source, CancellationToken ct)
+        AppDbContext db, long activityId, long profileId, string? source, CancellationToken ct)
     {
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
         var problemId = await StudentCodingProblemAccess.Query(db, currentUser.UserId)
             .Where(problem => problem.ActivityId == activityId)
             .Select(problem => (long?)problem.Id)

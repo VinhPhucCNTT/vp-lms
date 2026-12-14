@@ -1,6 +1,6 @@
 using Backend.Api.Core.Types;
-using Backend.Persistence.Entities.Judge;
-using Backend.Persistence.Judge;
+using Backend.Api.Services.Content;
+using Backend.Api.Services.Courses;
 using System.Text.Json;
 using Backend.Persistence.Data;
 using Backend.Persistence.Entities.Assessments;
@@ -255,118 +255,52 @@ public static class DevelopmentDataSeeder
     private static async Task EnsureCodingProblemFixtureAsync(AppDbContext db, long moduleId)
     {
         const string title = "Add Two Numbers";
-        const int activityOrder = 3;
-        var activities = db.CourseActivities.IgnoreQueryFilters().Where(activity => activity.ModuleId == moduleId);
-        var activity = await activities.Where(activity => activity.Type == ActivityType.Problem && activity.Title == title)
-            .OrderBy(activity => activity.IsDeleted).ThenBy(activity => activity.Id).FirstOrDefaultAsync();
-        if (activity?.IsDeleted == true)
+        const int order = 3;
+        // Seeding can also run inside a caller-owned transaction.
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync()
+            : null;
+        await ActivityService.LockAppendAsync(db, moduleId, CancellationToken.None);
+        var slot = await db.CourseActivities.IgnoreQueryFilters()
+            .Where(row => row.ModuleId == moduleId && row.OrderIndex == order)
+            .OrderBy(row => row.IsDeleted).ThenBy(row => row.Id).ToListAsync();
+        var activity = slot.FirstOrDefault();
+        // Only fill the reserved fixture slot, and never revise an existing coding problem.
+        if (activity is not null && (activity.IsDeleted || activity.CreationOperationId is not null ||
+            activity.Type != ActivityType.Problem || activity.Title != title ||
+            await db.CodingProblems.IgnoreQueryFilters().AnyAsync(problem => problem.ActivityId == activity.Id)))
+            return;
+
+        var profile = await ApprovedPythonProfile.ProvisionAsync(db, CancellationToken.None);
+        if (profile is null)
             return;
 
         if (activity is null)
         {
-            // A renamed or replaced activity owns its existing slot.
-            if (await activities.AnyAsync(activity => activity.OrderIndex == activityOrder))
-                return;
-
             activity = new CourseActivity
             {
-                ModuleId = moduleId,
-                Type = ActivityType.Problem,
-                Title = title,
-                OrderIndex = activityOrder,
-                IsPublished = true
+                ModuleId = moduleId, Type = ActivityType.Problem, Title = title, OrderIndex = order, IsPublished = true
             };
             db.CourseActivities.Add(activity);
         }
 
-        CodingProblem? problem = activity.Id == 0 ? null : await db.CodingProblems.IgnoreQueryFilters()
-            .SingleOrDefaultAsync(problem => problem.ActivityId == activity.Id);
-        if (problem?.IsDeleted == true)
-            return;
-
-        if (problem is null)
+        db.CodingProblems.Add(new CodingProblem
         {
-            problem = new CodingProblem
-            {
-                Activity = activity,
-                ProblemStatementMarkdown = "# Add Two Numbers\n\nRead two integers from standard input and print their sum.",
-                ConstraintsMarkdown = "- The input contains two integers separated by whitespace.\n- The absolute value of each integer is at most 1,000,000.",
-                FunctionSignature = "Read from stdin and write to stdout",
-                TimeLimitMs = 1000,
-                MemoryLimitMb = 128,
-                IsPractice = true,
-                Difficulty = ProblemDifficulty.Easy
-            };
-            db.CodingProblems.Add(problem);
-        }
-
-        var provisioned = await EnsurePythonProfileAsync(db, problem);
-        List<ProblemTestCase> cases = problem.Id == 0 ? [] : await db.ProblemTestCases.IgnoreQueryFilters()
-            .Where(test => test.ProblemId == problem.Id).ToListAsync();
-        EnsureCase(0, "2 3", "5", visible: true);
-        EnsureCase(1, "-10 7", "-3", visible: false);
-
-        void EnsureCase(int order, string input, string expectedOutput, bool visible)
-        {
-            // Compare the original fixture data as well as the slot before exposing a legacy case.
-            var exact = cases.FirstOrDefault(test => test.OrderIndex == order && test.Input == input &&
-                test.ExpectedOutput == expectedOutput && !test.IsDeleted);
-            if (exact is not null)
-            {
-                if (visible && provisioned)
-                    exact.IsVisible = true;
-                return;
-            }
-
-            if (cases.Any(test => test.OrderIndex == order || (test.Input == input && test.ExpectedOutput == expectedOutput)))
-                return;
-
-            db.ProblemTestCases.Add(new ProblemTestCase
-            {
-                Problem = problem,
-                OrderIndex = order,
-                Input = input,
-                ExpectedOutput = expectedOutput,
-                IsVisible = visible
-            });
-        }
-    }
-
-    private static async Task<bool> EnsurePythonProfileAsync(AppDbContext db, CodingProblem problem)
-    {
-        var compiler = await db.Compilers.SingleOrDefaultAsync(compiler => compiler.Name == TrustedCompilerProfiles.PythonCompilerName);
-        if (compiler is null)
-        {
-            compiler = new Compiler
-            {
-                Name = TrustedCompilerProfiles.PythonCompilerName,
-                Language = ProgrammingLanguage.Python,
-                SourceFileName = TrustedCompilerProfiles.PythonSourceFile,
-                ApplicationName = TrustedCompilerProfiles.PythonExecutable,
-                Version = "3"
-            };
-        }
-        else if (compiler.Language != ProgrammingLanguage.Python ||
-            compiler.SourceFileName != TrustedCompilerProfiles.PythonSourceFile ||
-            compiler.ApplicationName != TrustedCompilerProfiles.PythonExecutable)
-        {
-            return false;
-        }
-
-        if (problem.Id != 0 && compiler.Id != 0 && await db.CompilerProfiles.IgnoreQueryFilters()
-            .AnyAsync(profile => profile.ProblemId == problem.Id && profile.CompilerId == compiler.Id))
-            return false;
-
-        db.CompilerProfiles.Add(new CompilerProfile
-        {
-            Problem = problem,
-            Compiler = compiler,
-            Name = TrustedCompilerProfiles.PythonProfileName,
-            CompileCmd = "",
-            RunCmd = TrustedCompilerProfiles.PythonRunCommand,
-            IsTrusted = true
+            Activity = activity,
+            ProblemStatementMarkdown = "# Add Two Numbers\n\nRead two integers from standard input and print their sum.",
+            ConstraintsMarkdown = "- The input contains two integers separated by whitespace.\n- The absolute value of each integer is at most 1,000,000.",
+            FunctionSignature = "Read from stdin and write to stdout",
+            TimeLimitMs = 1000, MemoryLimitMb = 128, IsPractice = true, Difficulty = ProblemDifficulty.Easy,
+            Profiles = [profile],
+            TestCases =
+            [
+                new() { OrderIndex = 0, Input = "2 3", ExpectedOutput = "5", IsVisible = true },
+                new() { OrderIndex = 1, Input = "-10 7", ExpectedOutput = "-3", IsVisible = false }
+            ]
         });
-        return true;
+        await db.SaveChangesAsync();
+        if (transaction is not null)
+            await transaction.CommitAsync();
     }
 
     private static async Task<User> EnsureUserAsync(
