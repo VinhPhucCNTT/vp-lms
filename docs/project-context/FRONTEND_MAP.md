@@ -79,7 +79,7 @@ Same-tab reload recovery depends on session storage. Source review shows a memor
 
 **Add coding problem** creates an unpublished draft from an owned module. Confirmed creation and exact recovery refresh both activity rows and the authoritative module count. Recovery retains the original UUID and payload by API target, authenticated account, course and module. **Retry original creation** reuses that UUID and payload. The module row and the paginated owned catalog link to the same editor.
 
-The editor uses the shared Markdown renderer and saves the ordered case list atomically. Hidden-case drafts stay in editor memory. Published problems are read-only for authoring, and any retained submission permanently freezes authoring even after withdrawal. Publication can be reversed and restored through the same editor.
+The editor uses the shared Markdown renderer and saves the ordered case list atomically. Hidden-case drafts stay in editor memory. Published problems are read-only for authoring, and any retained submission permanently freezes authoring even after withdrawal. Publication can be reversed and restored through the same editor. The independently editable submission availability section remains available in both states. The student workspace displays the server-evaluated window in local time and refreshes it on focus and at relevant boundaries.
 
 The workflow is operator-accepted. A later presentation pass should align the creation form's container, spacing, controls, Markdown preview and action placement with lesson, assignment and assessment creation. [Milestone 15 acceptance](../../PROJECT_STATUS.md#milestone-15--instructor-coding-problem-authoring)
 

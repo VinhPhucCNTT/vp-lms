@@ -4,6 +4,7 @@ using Backend.Api.Core.Types;
 using Backend.Api.Services.Common;
 using Backend.Api.Services.Judge;
 using Backend.Persistence.Data;
+using Backend.Persistence.Entities.Content;
 using Backend.Persistence.Judge;
 using Microsoft.EntityFrameworkCore;
 using Sqids;
@@ -35,7 +36,9 @@ public sealed class CodingProblemService(
                 problem.ConstraintsMarkdown,
                 problem.Difficulty,
                 problem.TimeLimitMs,
-                problem.MemoryLimitMb
+                problem.MemoryLimitMb,
+                problem.AvailableFrom,
+                problem.AvailableUntil
             })
             .SingleOrDefaultAsync(ct);
         if (problem is null)
@@ -53,11 +56,14 @@ public sealed class CodingProblemService(
             .Select(profile => new { profile.Id, profile.Name, profile.Compiler.Language })
             .ToArrayAsync(ct);
 
+        var window = new CodingSubmissionWindow(problem.AvailableFrom, problem.AvailableUntil);
+        var checkedAt = await JudgeDatabaseClock.ReadUtcAsync(db, ct);
         return new CodingProblemResponse(sqids.Encode(activityId), sqids.Encode(problem.CourseId), problem.Title,
             problem.ProblemStatementMarkdown, problem.ConstraintsMarkdown, problem.Difficulty.ToString(),
             problem.TimeLimitMs, problem.MemoryLimitMb,
             examples.Select(test => new ProblemTestCaseResponse(sqids.Encode(test.Id), test.Input, test.ExpectedOutput)).ToArray(),
             profiles.Select(profile => new CompilerProfileResponse(sqids.Encode(profile.Id), profile.Name, profile.Language.ToString())).ToArray(),
-            publisher is not null, publisher is not null && configuration?.GetValue<bool>("JudgeIntegration:NativeEnabled") == true);
+            publisher is not null, publisher is not null && configuration?.GetValue<bool>("JudgeIntegration:NativeEnabled") == true,
+            problem.AvailableFrom, problem.AvailableUntil, window.StateAt(checkedAt).ToString(), checkedAt);
     }
 }

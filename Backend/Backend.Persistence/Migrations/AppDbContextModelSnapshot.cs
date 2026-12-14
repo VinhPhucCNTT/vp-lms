@@ -821,6 +821,14 @@ namespace Backend.Persistence.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("activity_id");
 
+                    b.Property<DateTime?>("AvailableFrom")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("available_from");
+
+                    b.Property<DateTime?>("AvailableUntil")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("available_until");
+
                     b.Property<string>("ConstraintsMarkdown")
                         .HasColumnType("text")
                         .HasColumnName("constraints_markdown");

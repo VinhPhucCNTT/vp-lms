@@ -128,6 +128,17 @@ public sealed class CodingProblemManagementService(
             return null;
         }, ct);
 
+    public Task<Result<ManagedCodingProblem>> SetAvailabilityAsync(long activityId, CodingAvailabilityRequest request, CancellationToken ct) =>
+        MutateAsync(activityId, request.ExpectedRevision, false, (_, _, problem) =>
+        {
+            var result = CodingAvailability.Normalize(request, new(problem.AvailableFrom, problem.AvailableUntil));
+            if (!result.IsSuccess)
+                return Task.FromResult(result.Error);
+            problem.AvailableFrom = result.Value.AvailableFrom;
+            problem.AvailableUntil = result.Value.AvailableUntil;
+            return Task.FromResult<Error?>(null);
+        }, ct);
+
     public Task<Result<ManagedCodingProblem>> SaveCasesAsync(long activityId, CodingCasesRequest request, CancellationToken ct) =>
         MutateAsync(activityId, request.ExpectedRevision, true, async (db, activity, problem) =>
         {
@@ -305,7 +316,8 @@ public sealed class CodingProblemManagementService(
             row.Module.IsPublished && row.Module.Course.IsPublished, AssessmentManagementService.RevisionOf(row),
             profiles.Select(profile => new CompilerProfileResponse(sqids.Encode(profile.Id), profile.Name, profile.Language.ToString())).ToArray(),
             cases.Select(test => new ManagedCodingCase(sqids.Encode(test.Id), test.Input, test.ExpectedOutput, test.IsVisible)).ToArray(),
-            CodingAuthoring.PublicationIssue(problem, cases, await ValidProfileCountAsync(db, problem.Id, ct)));
+            CodingAuthoring.PublicationIssue(problem, cases, await ValidProfileCountAsync(db, problem.Id, ct)),
+            problem.AvailableFrom, problem.AvailableUntil);
     }
 
     private static Result<ManagedCodingProblem> Failure(string code, string message) =>

@@ -7,6 +7,7 @@ using Backend.Api.Core.Types;
 using Backend.Api.Services.Common;
 using Backend.Api.Services.Content;
 using Backend.Persistence.Data;
+using Backend.Persistence.Entities.Content;
 using Backend.Persistence.Entities.Judge;
 using Backend.Persistence.Judge;
 using Microsoft.EntityFrameworkCore;
@@ -30,6 +31,8 @@ public sealed class ProblemSubmissionService(
     internal const string UnavailableCode = "judge.execution_unavailable";
     internal const string NotFoundCode = "judge.not_found";
     internal const string ActiveSubmissionCode = "judge.active_submission";
+    internal const string NotYetOpenCode = "judge.not_yet_open";
+    internal const string ClosedCode = "judge.closed";
 
     public async Task<ProblemSubmissionResponse?> GetAsync(long? activityId, long submissionId, CancellationToken ct)
     {
@@ -81,9 +84,12 @@ public sealed class ProblemSubmissionService(
         {
             await using var db = await dbFactory.CreateDbContextAsync(ct);
             await using var snapshot = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-            var (_, error) = await ValidateAdmissionAsync(db, activityId, profileId, source, ct);
-            return Result.Failure<DispatchReceipt>(error ?? new Error(UnavailableCode,
-                "Code judging is temporarily unavailable. No submission was created."));
+            var validated = await ValidateAdmissionAsync(db, activityId, profileId, source, ct);
+            if (!validated.IsSuccess)
+                return Result.Failure<DispatchReceipt>(validated.Error!);
+            var candidate = validated.Value!;
+            var windowState = candidate.Window.StateAt(await JudgeDatabaseClock.ReadUtcAsync(db, ct));
+            return Result.Failure<DispatchReceipt>(WindowError(windowState) ?? ExecutionUnavailable(NativeDisabled(candidate.Language)));
         }
 
         var admission = await AdmitAsync(activityId, profileId, source, ct);
@@ -116,40 +122,62 @@ public sealed class ProblemSubmissionService(
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         await CodingProblemLock.AcquireAsync(db, activityId, shared: true, ct);
-        var (problemId, error) = await ValidateAdmissionAsync(db, activityId, profileId, source, ct);
-        if (error is not null)
-            return Result.Failure<JudgeAdmission>(error);
+        var validated = await ValidateAdmissionAsync(db, activityId, profileId, source, ct);
+        if (!validated.IsSuccess)
+            return Result.Failure<JudgeAdmission>(validated.Error!);
+        var candidate = validated.Value!;
+        if (NativeDisabled(candidate.Language))
+        {
+            var state = candidate.Window.StateAt(await JudgeDatabaseClock.ReadUtcAsync(db, ct));
+            return Result.Failure<JudgeAdmission>(WindowError(state) ?? ExecutionUnavailable(nativeDisabled: true));
+        }
 
-        var admission = await new ProblemSubmissionLifecycle(dbFactory).AdmitAsync(db, currentUser.UserId, problemId, profileId, source!, ct);
-        if (admission is not null)
-            await transaction.CommitAsync(ct);
-        return admission is null
-            ? Result.Failure<JudgeAdmission>(ActiveSubmissionCode, "You already have a submission being judged.")
-            : Result.Success(admission);
+        var (admission, windowState) = await new ProblemSubmissionLifecycle(dbFactory)
+            .AdmitAsync(db, currentUser.UserId, candidate.ProblemId, profileId, source!, candidate.Window, ct);
+        if (admission is null)
+            return Result.Failure<JudgeAdmission>(WindowError(windowState) ??
+                new Error(ActiveSubmissionCode, "You already have a submission being judged."));
+
+        await transaction.CommitAsync(ct);
+        return Result.Success(admission);
     }
 
-    private async Task<(long ProblemId, Error? Error)> ValidateAdmissionAsync(
+    private static Error? WindowError(SubmissionWindowState state) => state switch
+    {
+        SubmissionWindowState.NotYetOpen => new(NotYetOpenCode, "This problem is not yet open for submissions."),
+        SubmissionWindowState.Closed => new(ClosedCode, "This problem is closed for submissions."),
+        _ => null
+    };
+
+    private bool NativeDisabled(ProgrammingLanguage language) =>
+        language != ProgrammingLanguage.Python && configuration?.GetValue<bool>("JudgeIntegration:NativeEnabled") != true;
+
+    private static Error ExecutionUnavailable(bool nativeDisabled) => new(UnavailableCode, nativeDisabled
+        ? "C and C++ judging is temporarily unavailable. No submission was created."
+        : "Code judging is temporarily unavailable. No submission was created.");
+
+    private sealed record AdmissionCandidate(long ProblemId, ProgrammingLanguage Language, CodingSubmissionWindow Window);
+
+    private async Task<Result<AdmissionCandidate>> ValidateAdmissionAsync(
         AppDbContext db, long activityId, long profileId, string? source, CancellationToken ct)
     {
-        var problemId = await StudentCodingProblemAccess.Query(db, currentUser.UserId)
+        var problem = await StudentCodingProblemAccess.Query(db, currentUser.UserId)
             .Where(problem => problem.ActivityId == activityId)
-            .Select(problem => (long?)problem.Id)
+            .Select(problem => new { problem.Id, problem.AvailableFrom, problem.AvailableUntil })
             .SingleOrDefaultAsync(ct);
-        if (problemId is null)
-            return (0, new Error(NotFoundCode, "Coding problem not found."));
+        if (problem is null)
+            return Result.Failure<AdmissionCandidate>(NotFoundCode, "Coding problem not found.");
 
         if (StudentSourceCode.Validate(source) is { } sourceError)
-            return (0, sourceError);
+            return Result.Failure<AdmissionCandidate>(sourceError);
 
         var language = await db.CompilerProfiles.AsNoTracking()
             .Where(TrustedCompilerProfiles.Eligible)
-            .Where(profile => profile.Id == profileId && profile.ProblemId == problemId.Value)
+            .Where(profile => profile.Id == profileId && profile.ProblemId == problem.Id)
             .Select(profile => (ProgrammingLanguage?)profile.Compiler.Language).SingleOrDefaultAsync(ct);
         if (language is null)
-            return (0, new Error("judge.invalid_profile", "Select an available compiler profile for this problem."));
-        if (language != ProgrammingLanguage.Python && configuration?.GetValue<bool>("JudgeIntegration:NativeEnabled") != true)
-            return (0, new Error(UnavailableCode, "C and C++ judging is temporarily unavailable. No submission was created."));
-        return (problemId.Value, null);
+            return Result.Failure<AdmissionCandidate>("judge.invalid_profile", "Select an available compiler profile for this problem.");
+        return Result.Success(new AdmissionCandidate(problem.Id, language.Value, new(problem.AvailableFrom, problem.AvailableUntil)));
     }
 
     private static Task<CaseRead[]> ReadCapturedCasesAsync(AppDbContext db, ProblemSubmission submission, CancellationToken ct) =>

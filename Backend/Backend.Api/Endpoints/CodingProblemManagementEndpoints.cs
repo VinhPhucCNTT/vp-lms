@@ -29,6 +29,7 @@ public static class CodingProblemManagementEndpoints
         problems.MapGet("", List);
         problems.MapGet("{id}", Get);
         MapMutation<CodingDraftRequest>(problems, "{id}", "PUT", (service, id, input, ct) => service.EditAsync(id, input, ct));
+        MapMutation<CodingAvailabilityRequest>(problems, "{id}/availability", "PUT", (service, id, input, ct) => service.SetAvailabilityAsync(id, input, ct));
         MapMutation<CodingCasesRequest>(problems, "{id}/test-cases", "PUT", (service, id, input, ct) => service.SaveCasesAsync(id, input, ct));
         MapMutation<CodingPublicationRequest>(problems, "{id}/set-publish", "POST", (service, id, input, ct) => service.SetPublicationAsync(id, input, ct));
     }

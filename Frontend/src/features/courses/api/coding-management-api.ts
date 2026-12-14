@@ -21,7 +21,9 @@ export type ManagedCoding = CodingDraft & {
   isPublished: boolean; hasRetainedSubmissions: boolean; parentsPublished: boolean; revision: string;
   profiles: { id: string; name: string; language: string }[];
   cases: CodingCase[]; publicationIssue: string | null;
+  availableFrom: string | null; availableUntil: string | null;
 };
+export type CodingAvailability = Partial<Pick<ManagedCoding, "availableFrom" | "availableUntil">>;
 type CodingPage = { pageNumber: number; pageSize: number; maxCount: number; data: CodingSummary[] };
 
 export function savedCodingDraft(problem: ManagedCoding) {
@@ -46,6 +48,8 @@ export const codingManagementApi = {
     api.get<CodingPage>(root + "?pageNumber=" + page, { expectedSessionId, signal }),
   edit: (id: string, draft: CodingDraft, expectedRevision: string, session: string) =>
     api.put<ManagedCoding>(problem(id), { ...draft, expectedRevision }, mutation(session)),
+  availability: (id: string, dates: CodingAvailability, expectedRevision: string, session: string) =>
+    api.put<ManagedCoding>(problem(id) + "/availability", { ...dates, expectedRevision }, mutation(session)),
   cases: (id: string, cases: CodingCase[], expectedRevision: string, session: string) =>
     api.put<ManagedCoding>(problem(id) + "/test-cases", { cases, expectedRevision }, mutation(session)),
   publish: (id: string, isPublished: boolean, expectedRevision: string, session: string) =>

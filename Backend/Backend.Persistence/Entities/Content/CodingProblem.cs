@@ -17,6 +17,8 @@ public class CodingProblem : BaseEntity, ISoftDeletable
 
     public bool IsPractice { get; set; } = false; // TODO: ???
     public ProblemDifficulty Difficulty { get; set; }
+    public DateTime? AvailableFrom { get; set; }
+    public DateTime? AvailableUntil { get; set; }
 
     public bool IsDeleted { get; set; } = false;
     public DateTime? DeletedAt { get; set; }

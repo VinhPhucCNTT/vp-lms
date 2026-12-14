@@ -285,6 +285,10 @@ public sealed class LessonMigrationTests
         INSERT INTO lessons (id, activity_id, content_markdown, is_deleted, created_at, updated_at)
         VALUES (100, 101, E'# Legacy draft\r\n\r\nBody', false, now(), now());
 
+        INSERT INTO problems (activity_id, problem_statement_markdown, function_signature, time_limit_ms, memory_limit_mb,
+            is_practice, difficulty, is_deleted, created_at, updated_at)
+        VALUES (102, 'Existing statement', 'stdin/stdout', 1000, 128, false, 1, false, now(), now());
+
         SELECT setval(pg_get_serial_sequence('users', 'id'), 10), setval(pg_get_serial_sequence('courses', 'id'), 10),
                setval(pg_get_serial_sequence('modules', 'id'), 10), setval(pg_get_serial_sequence('course_activities', 'id'), 107),
                setval(pg_get_serial_sequence('lessons', 'id'), 100);
@@ -309,5 +313,9 @@ public sealed class LessonMigrationTests
         var stored = await db.Lessons.AsNoTracking().SingleAsync(l => l.Id == 100);
         Assert.Equal(101, stored.ActivityId);
         Assert.Equal("# Legacy draft\r\n\r\nBody", stored.ContentMarkdown);
+        var problem = await db.CodingProblems.AsNoTracking().SingleAsync(row => row.ActivityId == 102);
+        Assert.Equal("Existing statement", problem.ProblemStatementMarkdown);
+        Assert.Null(problem.AvailableFrom);
+        Assert.Null(problem.AvailableUntil);
     }
 }

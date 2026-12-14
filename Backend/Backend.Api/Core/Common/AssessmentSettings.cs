@@ -1,12 +1,10 @@
-using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Backend.Api.Core.Types;
 
 namespace Backend.Api.Core.Common;
 
-public sealed partial record AssessmentSettings(string Title, string Description, double TimeLimitMinutes,
+public sealed record AssessmentSettings(string Title, string Description, double TimeLimitMinutes,
     int MaxAttempts, DateTime? AvailableFrom, DateTime? AvailableUntil, bool ShowResults)
 {
     internal static Result<AssessmentSettings> Normalize(AssessmentSettingsRequest request, AssessmentSettings? current = null)
@@ -34,8 +32,8 @@ public sealed partial record AssessmentSettings(string Title, string Description
         if ((current is null || !Missing(request.MaxAttempts)) && !IntegerInRange(request.MaxAttempts, 100, out attempts))
             return Invalid("max_attempts", "Enter a maximum from 1 to 100 attempts.");
 
-        if (!TryDate(request.AvailableFrom, current?.AvailableFrom, out var opens) ||
-            !TryDate(request.AvailableUntil, current?.AvailableUntil, out var closes))
+        if (!AvailabilityTimestamp.TryRead(request.AvailableFrom, current?.AvailableFrom, out var opens) ||
+            !AvailabilityTimestamp.TryRead(request.AvailableUntil, current?.AvailableUntil, out var closes))
             return Invalid("dates", "Enter ISO opening and closing times with an explicit timezone and up to six fractional digits.");
         if ((current is null || !Missing(request.AvailableFrom) || !Missing(request.AvailableUntil)) && closes <= opens)
             return Invalid("dates", "Closing must be after opening.");
@@ -76,21 +74,7 @@ public sealed partial record AssessmentSettings(string Title, string Description
         }
     }
 
-    private static bool TryDate(JsonElement value, DateTime? current, out DateTime? date)
-    {
-        date = Missing(value) ? current : null;
-        if (Missing(value) || value.ValueKind == JsonValueKind.Null)
-            return true;
-        if (Text(value) is not { } text || !TimestampPattern().IsMatch(text) ||
-            !DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
-            return false;
-        date = parsed.UtcDateTime;
-        return date != DateTime.MinValue && date != DateTime.MaxValue;
-    }
-
     private static Result<AssessmentSettings> Invalid(string field, string message) =>
         Result.Failure<AssessmentSettings>($"assessment.invalid_{field}", message);
 
-    [GeneratedRegex(@"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})\z", RegexOptions.CultureInvariant)]
-    private static partial Regex TimestampPattern();
 }

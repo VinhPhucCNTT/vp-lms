@@ -9,6 +9,7 @@ using Backend.Api.Services.Submissions;
 using Backend.Persistence.Data;
 using Backend.Persistence.Entities.Courses;
 using Backend.Persistence.Entities.Judge;
+using Backend.Persistence.Judge;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -285,6 +286,177 @@ public sealed class CodingAuthoringTests(WorkspaceApiFactory api)
     }
 
     [Fact]
+    public async Task AvailabilityIsAnOwnerScopedRevisionedWriteIndependentOfAuthoring()
+    {
+        await using var data = new WorkspaceData(api);
+        await data.SeedAsync();
+        using var owner = await data.LoginAsync(data.Owner);
+        using var other = await data.LoginAsync(data.OtherInstructor);
+        using var student = await data.LoginAsync(data.Student);
+        var csrf = await CsrfAsync(owner);
+        var initial = await Create(owner, csrf, data);
+        var root = Root + "/" + initial.Id;
+        var url = root + "/availability";
+        var request = new { expectedRevision = initial.Revision, availableFrom = "2025-12-15T15:00:00.123456+07:00" };
+        await ExpectAsync(JsonAsync(owner, HttpMethod.Put, url, null, request), HttpStatusCode.BadRequest);
+        await ExpectAsync(JsonAsync(other, HttpMethod.Put, url, await CsrfAsync(other), request), HttpStatusCode.NotFound);
+        await ExpectAsync(JsonAsync(student, HttpMethod.Put, url, await CsrfAsync(student), request), HttpStatusCode.Forbidden);
+        await ExpectAsync(JsonAsync(owner, HttpMethod.Put, url, csrf, new { request.availableFrom }), (HttpStatusCode)428);
+
+        var set = await ReadAsync<ManagedCodingProblem>(JsonAsync(owner, HttpMethod.Put, url, csrf, request));
+        Assert.Equal(new DateTime(2025, 12, 15, 8, 0, 0, DateTimeKind.Utc).AddTicks(1_234_560), set.AvailableFrom);
+        Assert.Null(set.AvailableUntil);
+        Assert.NotEqual(initial.Revision, set.Revision);
+        await ExpectAsync(JsonAsync(owner, HttpMethod.Put, url, csrf, request), HttpStatusCode.PreconditionFailed);
+        await ExpectAsync(JsonAsync(owner, HttpMethod.Put, url, csrf, new
+        {
+            expectedRevision = set.Revision, availableUntil = "2025-12-15T08:00:00Z"
+        }), HttpStatusCode.BadRequest);
+        var reloaded = await ReadAsync<ManagedCodingProblem>(owner.GetAsync(root));
+        Assert.Equal(set.Revision, reloaded.Revision);
+        Assert.Equal(set.AvailableFrom, reloaded.AvailableFrom);
+        Assert.Null(reloaded.AvailableUntil);
+
+        var published = await Publish(owner, csrf, await Save(owner, csrf, reloaded, Visible, Hidden), true);
+        var scheduled = await ReadAsync<ManagedCodingProblem>(JsonAsync(owner, HttpMethod.Put, url, csrf, new
+        {
+            expectedRevision = published.Revision, availableUntil = "2025-12-16T08:00:00Z"
+        }));
+        Assert.True(scheduled.IsPublished);
+        Assert.Equal(published.AvailableFrom, scheduled.AvailableFrom);
+        Assert.NotNull(scheduled.AvailableUntil);
+
+        await using var db = await api.OpenDbAsync();
+        var activity = Assert.Single(api.Sqids.Decode(scheduled.Id));
+        var problem = await db.CodingProblems.SingleAsync(row => row.ActivityId == activity);
+        var submission = new ProblemSubmission
+        {
+            ProblemId = problem.Id, ProfileId = Assert.Single(api.Sqids.Decode(scheduled.Profiles[0].Id)),
+            UserId = data.Student.Id, SubmittedCode = "print(1)", Status = SubmissionStatus.Accepted, IsDeleted = true
+        };
+        db.ProblemSubmissions.Add(submission);
+        await db.SaveChangesAsync();
+        var cleared = await ReadAsync<ManagedCodingProblem>(JsonAsync(owner, HttpMethod.Put, url, csrf, new
+        {
+            expectedRevision = scheduled.Revision, availableUntil = (string?)null
+        }));
+        Assert.True(cleared.IsPublished);
+        Assert.True(cleared.HasRetainedSubmissions);
+        Assert.Null(cleared.AvailableUntil);
+        Assert.Equal(scheduled.AvailableFrom, cleared.AvailableFrom);
+        Assert.Equal(scheduled.Cases, cleared.Cases);
+        Assert.Equal(scheduled.Profiles, cleared.Profiles);
+        await ExpectAsync(JsonAsync(owner, HttpMethod.Put, url, csrf, new
+        {
+            expectedRevision = cleared.Revision, title = "Forbidden", languages = new[] { "C" }
+        }), HttpStatusCode.BadRequest);
+        var withdrawn = await Publish(owner, csrf, cleared, false);
+        await ExpectAsync(JsonAsync(owner, HttpMethod.Put, root, csrf, Draft() with
+        {
+            CreationOperationId = null, ExpectedRevision = withdrawn.Revision
+        }), HttpStatusCode.Conflict);
+        await ExpectAsync(JsonAsync(owner, HttpMethod.Put, root + "/test-cases", csrf,
+            new CodingCasesRequest(withdrawn.Revision, [])), HttpStatusCode.Conflict);
+        var unscheduled = await ReadAsync<ManagedCodingProblem>(JsonAsync(owner, HttpMethod.Put, url, csrf, new
+        {
+            expectedRevision = withdrawn.Revision, availableFrom = (string?)null
+        }));
+        Assert.Null(unscheduled.AvailableFrom);
+        Assert.Equal(published.Title, unscheduled.Title);
+        var retained = await db.ProblemSubmissions.IgnoreQueryFilters().AsNoTracking().SingleAsync(row => row.Id == submission.Id);
+        Assert.True(retained.IsDeleted);
+        Assert.Equal(SubmissionStatus.Accepted, retained.Status);
+        Assert.Null(retained.DispatchToken);
+    }
+
+    [Fact]
+    public async Task AdmissionSamplesTheClockAfterRecoveryWaitsPastClosing()
+    {
+        await using var data = new WorkspaceData(api);
+        await data.SeedAsync();
+        using var owner = await data.LoginAsync(data.Owner);
+        var csrf = await CsrfAsync(owner);
+        var published = await Publish(owner, csrf, await Save(owner, csrf, await Create(owner, csrf, data), Visible, Hidden), true);
+        var activityId = Assert.Single(api.Sqids.Decode(published.Id));
+        var profileId = Assert.Single(api.Sqids.Decode(published.Profiles[0].Id));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = deadline.Token;
+        await using var gate = await api.OpenDbAsync();
+        var close = (await JudgeDatabaseClock.ReadUtcAsync(gate, ct)).AddSeconds(4);
+        await ReadAsync<ManagedCodingProblem>(JsonAsync(owner, HttpMethod.Put, Root + "/" + published.Id + "/availability",
+            csrf, new { expectedRevision = published.Revision, availableUntil = close }));
+        await using var tx = await gate.Database.BeginTransactionAsync(ct);
+        await gate.Database.ExecuteSqlRawAsync("LOCK TABLE problem_submissions IN SHARE MODE", ct);
+        var admission = Admissions(data).AdmitAsync(activityId, profileId, "print(1)", ct);
+        await WaitForBlockedLock(gate, "relation", ct);
+        Assert.True(await JudgeDatabaseClock.ReadUtcAsync(gate, ct) < close);
+        while (await JudgeDatabaseClock.ReadUtcAsync(gate, ct) < close)
+            await Task.Delay(50, ct);
+        await tx.CommitAsync(ct);
+        Assert.Equal(ProblemSubmissionService.ClosedCode, (await admission).Error?.Code);
+        Assert.False(await gate.ProblemSubmissions.AnyAsync(row => row.UserId == data.Student.Id, ct));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AdmissionAndAvailabilityHonorBothLockOrders(bool admissionFirst)
+    {
+        await using var data = new WorkspaceData(api);
+        await data.SeedAsync();
+        using var owner = await data.LoginAsync(data.Owner);
+        var csrf = await CsrfAsync(owner);
+        var published = await Publish(owner, csrf, await Save(owner, csrf, await Create(owner, csrf, data), Visible, Hidden), true);
+        var activityId = Assert.Single(api.Sqids.Decode(published.Id));
+        var profileId = Assert.Single(api.Sqids.Decode(published.Profiles[0].Id));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = deadline.Token;
+        await using var gate = await api.OpenDbAsync();
+        await using var tx = await gate.Database.BeginTransactionAsync(ct);
+        var admissions = Admissions(data);
+        Task<ManagedCodingProblem> Close() => ReadAsync<ManagedCodingProblem>(JsonAsync(owner, HttpMethod.Put,
+            Root + "/" + published.Id + "/availability", csrf, new
+            {
+                expectedRevision = published.Revision, availableUntil = "2020-01-01T00:00:00Z"
+            }));
+
+        if (admissionFirst)
+        {
+            await gate.Database.ExecuteSqlRawAsync("LOCK TABLE problem_submissions IN SHARE MODE", ct);
+            var admitted = admissions.AdmitAsync(activityId, profileId, "print(1)", ct);
+            await WaitForBlockedLock(gate, "relation", ct);
+            var closing = Close();
+            await WaitForAdvisoryWaiter(gate, activityId, ct);
+            await tx.CommitAsync(ct);
+            Assert.True((await admitted).IsSuccess);
+            Assert.True((await closing).HasRetainedSubmissions);
+            Assert.Equal(SubmissionStatus.Queued, await gate.ProblemSubmissions
+                .Where(row => row.UserId == data.Student.Id).Select(row => row.Status).SingleAsync(ct));
+            return;
+        }
+
+        // Queue the exclusive writer behind this shared lock, then queue admission behind the writer.
+        await CodingProblemLock.AcquireAsync(gate, activityId, shared: true, ct);
+        var first = Close();
+        await WaitForAdvisoryWaiter(gate, activityId, ct);
+        var second = admissions.AdmitAsync(activityId, profileId, "print(1)", ct);
+        await WaitForAdvisoryWaiter(gate, activityId, ct, "ShareLock");
+        await tx.CommitAsync(ct);
+        Assert.False((await first).HasRetainedSubmissions);
+        Assert.Equal(ProblemSubmissionService.ClosedCode, (await second).Error?.Code);
+        Assert.False(await gate.ProblemSubmissions.AnyAsync(row => row.UserId == data.Student.Id, ct));
+    }
+
+    private ProblemSubmissionService Admissions(WorkspaceData data)
+    {
+        var accessor = new HttpContextAccessor { HttpContext = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, data.Student.Id.ToString())]))
+        } };
+        return new ProblemSubmissionService(api.DbFactory, new CurrentUserService(accessor), api.Sqids);
+    }
+
+    [Fact]
     public async Task StudentDetailUsesPublicationAndExamplesFromOneSnapshot()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -321,14 +493,14 @@ public sealed class CodingAuthoringTests(WorkspaceApiFactory api)
             await Task.Delay(25, ct);
     }
 
-    private static async Task WaitForAdvisoryWaiter(AppDbContext gate, long activityId, CancellationToken ct)
+    private static async Task WaitForAdvisoryWaiter(AppDbContext gate, long activityId, CancellationToken ct, string mode = "ExclusiveLock")
     {
         var key = FormattableString.Invariant($"vp-lms:coding-problem:{activityId}");
         while (!await gate.Database.SqlQuery<bool>($"""
             SELECT EXISTS (
                 SELECT 1 FROM pg_locks AS waiting
                 WHERE waiting.locktype = 'advisory' AND NOT waiting.granted
-                  AND waiting.objsubid = 1 AND waiting.mode = 'ExclusiveLock'
+                  AND waiting.objsubid = 1 AND waiting.mode = {mode}
                   AND ((waiting.classid::bigint << 32) | waiting.objid::bigint) = hashtextextended({key}, 0)
             ) AS "Value"
             """).SingleAsync(ct))

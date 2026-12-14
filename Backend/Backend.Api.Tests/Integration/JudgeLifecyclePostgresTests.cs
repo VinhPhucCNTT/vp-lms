@@ -44,8 +44,8 @@ public sealed class JudgeLifecyclePostgresTests(WorkspaceApiFactory api)
 
         await using var db = await api.OpenDbAsync();
         Assert.False(await db.ProblemSubmissions.AnyAsync(row => row.ProblemId == fixture.First.Id));
-        var admission = Assert.IsType<JudgeAdmission>(await Lifecycle.AdmitAsync(db, fixture.Workspace.Student.Id,
-            fixture.First.Id, profile.Id, source, Ct));
+        var result = await Lifecycle.AdmitAsync(db, fixture.Workspace.Student.Id, fixture.First.Id, profile.Id, source, default, Ct);
+        var admission = Assert.IsType<JudgeAdmission>(result.Admission);
         var claim = Assert.IsType<JudgeClaim>(await Lifecycle.ClaimAsync(admission.SubmissionId, admission.DispatchToken, Ct));
         Assert.Equal(executionKind, claim.ExecutionKind);
         Assert.Equal(source, claim.SourceCode);

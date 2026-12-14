@@ -1,6 +1,7 @@
 using System.Text;
 using Backend.Persistence.Data;
 using Backend.Persistence.Data.Configurations;
+using Backend.Persistence.Entities.Content;
 using Backend.Persistence.Entities.Judge;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -21,10 +22,16 @@ public sealed class ProblemSubmissionLifecycle
     }
 
     // The API authorizes the student and resolves the activity and trusted profile before admission.
-    public async Task<JudgeAdmission?> AdmitAsync(AppDbContext db, long studentId, long problemId, long profileId, string source, CancellationToken ct)
+    public async Task<(JudgeAdmission? Admission, SubmissionWindowState State)> AdmitAsync(
+        AppDbContext db, long studentId, long problemId, long profileId, string source,
+        CodingSubmissionWindow window, CancellationToken ct)
     {
         await RecoverExpiredAsync(studentId, null, ct);
-        var now = await db.Database.SqlQuery<DateTime>($"""SELECT clock_timestamp() AS "Value" """).SingleAsync(ct);
+        // The API holds the activity lock. This sample defines admission time and starts the Queued lease.
+        var now = await JudgeDatabaseClock.ReadUtcAsync(db, ct);
+        var state = window.StateAt(now);
+        if (state != SubmissionWindowState.Open)
+            return (null, state);
         var submission = new ProblemSubmission
         {
             UserId = studentId, ProblemId = problemId, ProfileId = profileId,
@@ -42,10 +49,10 @@ public sealed class ProblemSubmissionLifecycle
             ConstraintName: ProblemSubmissionConfiguration.OneActiveSubmissionIndex
         })
         {
-            return null;
+            return (null, state);
         }
 
-        return new JudgeAdmission(submission.Id, submission.DispatchToken.Value);
+        return (new JudgeAdmission(submission.Id, submission.DispatchToken.Value), state);
     }
 
     public async Task<JudgePublicationState?> RecordPublicationAsync(long id, Guid token,

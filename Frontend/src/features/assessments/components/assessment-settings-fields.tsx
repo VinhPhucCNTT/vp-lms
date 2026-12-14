@@ -3,6 +3,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { maxMarkdownLength } from "@/features/courses/api/lesson-management-api";
+import { localDateTime, utcFromLocalDateTime } from "@/lib/local-date-time";
 import { assessmentEditSchema, type AssessmentEdit, type ManagedAssessment } from "../assessment-management-api";
 
 export const assessmentDraftSchema = z.object({
@@ -15,28 +16,12 @@ export const emptyAssessmentDraft: AssessmentDraft = {
   availableFrom: "", availableUntil: "", showResults: true,
 };
 
-function localDate(utc: string | null) {
-  if (utc === null) return "";
-  const date = new Date(utc);
-  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
-  return local.endsWith(":00") ? local.slice(0, 16) : local;
-}
-
 export function settingsDraft(value: Pick<ManagedAssessment, keyof AssessmentDraft>): AssessmentDraft {
   return {
     title: value.title, description: value.description, timeLimitMinutes: String(value.timeLimitMinutes),
-    maxAttempts: String(value.maxAttempts), availableFrom: localDate(value.availableFrom),
-    availableUntil: localDate(value.availableUntil), showResults: value.showResults,
+    maxAttempts: String(value.maxAttempts), availableFrom: localDateTime(value.availableFrom),
+    availableUntil: localDateTime(value.availableUntil), showResults: value.showResults,
   };
-}
-
-function utc(value: string) {
-  if (value === "") return null;
-  const date = new Date(value);
-  const canonical = value.length === 19 && value.endsWith(":00") ? value.slice(0, 16) : value;
-  if (!Number.isFinite(date.getTime()) || localDate(date.toISOString()) !== canonical)
-    throw new Error("Enter a valid opening or closing time in your local timezone.");
-  return date.toISOString();
 }
 
 export function assessmentSettingsInput(draft: AssessmentDraft, persisted?: ManagedAssessment): AssessmentEdit {
@@ -54,8 +39,8 @@ export function assessmentSettingsInput(draft: AssessmentDraft, persisted?: Mana
     if (!Number.isInteger(value) || value < 1 || value > 100) throw new Error("Enter a maximum from 1 to 100 attempts.");
     changes.maxAttempts = value;
   }
-  if (!before || draft.availableFrom !== before.availableFrom) changes.availableFrom = utc(draft.availableFrom);
-  if (!before || draft.availableUntil !== before.availableUntil) changes.availableUntil = utc(draft.availableUntil);
+  if (!before || draft.availableFrom !== before.availableFrom) changes.availableFrom = utcFromLocalDateTime(draft.availableFrom);
+  if (!before || draft.availableUntil !== before.availableUntil) changes.availableUntil = utcFromLocalDateTime(draft.availableUntil);
   if (!before || draft.showResults !== before.showResults) changes.showResults = draft.showResults;
   if (changes.availableFrom !== undefined || changes.availableUntil !== undefined) {
     const opens = changes.availableFrom === undefined ? persisted?.availableFrom : changes.availableFrom;

@@ -14,6 +14,8 @@ interface StudentCompilerProfile {
   language: string;
 }
 
+export type AvailabilityState = "NotYetOpen" | "Open" | "Closed";
+
 export interface StudentCodingProblem {
   activityId: string;
   courseId: string;
@@ -27,6 +29,10 @@ export interface StudentCodingProblem {
   compilerProfiles: StudentCompilerProfile[];
   executionEnabled?: boolean;
   nativeExecutionEnabled?: boolean;
+  availableFrom: string | null;
+  availableUntil: string | null;
+  availabilityState: AvailabilityState;
+  availabilityCheckedAt: string;
 }
 
 export function isSubmissionId(value: unknown): value is string {
@@ -60,7 +66,7 @@ export type SubmissionReceipt = z.infer<typeof receiptSchema>;
 export type SubmissionResult = z.infer<typeof submissionResultSchema>;
 export type SubmissionResponse =
   | { kind: "receipt"; receipt: SubmissionReceipt; dispatchFailed: boolean }
-  | { kind: "rejected"; message: string; refreshProfiles?: boolean }
+  | { kind: "rejected"; message: string; refreshProfiles?: boolean; availability?: "NotYetOpen" | "Closed" }
   | { kind: "uncertain" };
 
 export function isPendingStatus(status: SubmissionReceipt["status"]) {
@@ -87,6 +93,15 @@ function classifySubmitError(error: unknown): SubmissionResponse {
   }
   if (error.status === 409 && code === "judge.active_submission") {
     return { kind: "rejected", message: "You already have a submission being judged. It may be for another problem." };
+  }
+  if (error.status === 409 && (code === "judge.not_yet_open" || code === "judge.closed")) {
+    const closed = code === "judge.closed";
+    return {
+      kind: "rejected",
+      message: closed ? "The submission window had closed. No submission was created."
+        : "The submission window had not opened. No submission was created.",
+      availability: closed ? "Closed" : "NotYetOpen",
+    };
   }
   if (error.status === 429) {
     return { kind: "rejected", message: "Too many submission requests. Wait before trying again." };
@@ -119,8 +134,8 @@ export const judgeApi = {
     return [];
   },
 
-  getProblem(activityId: string): Promise<StudentCodingProblem> {
-    return api.get<StudentCodingProblem>(`/api/coding-problems/${encodeURIComponent(activityId)}`);
+  getProblem(activityId: string, signal?: AbortSignal): Promise<StudentCodingProblem> {
+    return api.get<StudentCodingProblem>(`/api/coding-problems/${encodeURIComponent(activityId)}`, { signal });
   },
 
   async submit(activityId: string, request: { profileId: string; sourceCode: string }): Promise<SubmissionResponse> {

@@ -2,10 +2,12 @@ import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError, getBaseUrl } from "@/lib/api-client";
 import { getApiSession } from "@/lib/api-session";
-import { savedCodingDraft, codingManagementApi, type ManagedCoding } from "../api/coding-management-api";
+import { localDateTime, utcFromLocalDateTime } from "@/lib/local-date-time";
+import { savedCodingDraft, codingManagementApi, type CodingAvailability, type ManagedCoding } from "../api/coding-management-api";
 import { CodingSettingsFields } from "../components/coding-settings-fields";
 
 const pending = new Set<string>();
@@ -69,6 +71,8 @@ function ProblemForm({ initial, id, sessionId, scope, onCheck }: {
 }) {
   const [saved, setSaved] = useState(initial);
   const [draft, setDraft] = useState(() => savedCodingDraft(initial));
+  const [opens, setOpens] = useState(() => localDateTime(initial.availableFrom));
+  const [closes, setCloses] = useState(() => localDateTime(initial.availableUntil));
   const [cases, setCases] = useState(initial.cases);
   const [pendingWrite, setPendingWrite] = useState(false);
   const [error, setError] = useState("");
@@ -76,10 +80,12 @@ function ProblemForm({ initial, id, sessionId, scope, onCheck }: {
   const [requireCheck, setRequireCheck] = useState(needsCheck.has(scope));
   const editable = !saved.isPublished && !saved.hasRetainedSubmissions;
   const settingsDirty = JSON.stringify(draft) !== JSON.stringify(savedCodingDraft(saved));
+  const opensDirty = opens !== localDateTime(saved.availableFrom);
+  const closesDirty = closes !== localDateTime(saved.availableUntil);
   const casesDirty = JSON.stringify(cases) !== JSON.stringify(saved.cases);
   const disabled = pendingWrite || requireCheck;
 
-  async function write(kind: "settings" | "cases" | "publication", send: () => Promise<ManagedCoding>) {
+  async function write(kind: "settings" | "availability" | "cases" | "publication", send: () => Promise<ManagedCoding>) {
     if (pending.has(scope) || needsCheck.has(scope) || getApiSession()?.id !== sessionId) return;
     pending.add(scope);
     needsCheck.add(scope);
@@ -93,9 +99,13 @@ function ProblemForm({ initial, id, sessionId, scope, onCheck }: {
       if (getApiSession()?.id !== sessionId) return;
       setSaved(result);
       if (kind === "settings") setDraft(savedCodingDraft(result));
+      if (kind === "availability") {
+        setOpens(localDateTime(result.availableFrom));
+        setCloses(localDateTime(result.availableUntil));
+      }
       if (kind === "cases") setCases(result.cases);
       setNotice(kind === "publication" ? (result.isPublished ? "Problem published." : "Problem unpublished.") :
-        kind === "cases" ? "Test cases saved." : "Settings saved.");
+        kind === "cases" ? "Test cases saved." : kind === "availability" ? "Availability saved." : "Settings saved.");
     } catch (failure) {
       const check = !(failure instanceof ApiError) || [0, 401, 404, 409, 412].includes(failure.status) ||
         (failure instanceof ApiError && failure.status >= 500);
@@ -107,6 +117,19 @@ function ProblemForm({ initial, id, sessionId, scope, onCheck }: {
       pending.delete(scope);
       setPendingWrite(false);
     }
+  }
+
+  function saveAvailability() {
+    const dates: CodingAvailability = {};
+    try {
+      if (opensDirty) dates.availableFrom = utcFromLocalDateTime(opens);
+      if (closesDirty) dates.availableUntil = utcFromLocalDateTime(closes);
+    } catch (failure) {
+      setNotice("");
+      setError(failure instanceof Error ? failure.message : "Check the availability dates.");
+      return;
+    }
+    void write("availability", () => codingManagementApi.availability(id, dates, saved.revision, sessionId));
   }
 
   function move(index: number, target: number) {
@@ -121,8 +144,8 @@ function ProblemForm({ initial, id, sessionId, scope, onCheck }: {
       <Badge variant={saved.isPublished ? "success" : "outline"}>{saved.isPublished ? "Published" : "Unpublished"}</Badge>
     </div>
     {!saved.parentsPublished && <p className="text-sm">The course and module must both be published for students to have access.</p>}
-    {saved.hasRetainedSubmissions ? <p className="text-sm">Retained submissions make the problem and its test cases read-only.</p> :
-      saved.isPublished && <p className="text-sm">Unpublish this problem to edit it.</p>}
+    {saved.hasRetainedSubmissions ? <p className="text-sm">Retained submissions make settings and test cases read-only.</p> :
+      saved.isPublished && <p className="text-sm">Unpublish this problem to edit settings and test cases.</p>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {requireCheck && <div className="space-y-2">
@@ -140,6 +163,27 @@ function ProblemForm({ initial, id, sessionId, scope, onCheck }: {
         <fieldset disabled={!editable || disabled} className="space-y-3">
           <CodingSettingsFields draft={draft} onChange={setDraft} prefix="coding" />
           <Button type="submit" disabled={!settingsDirty || draft.languages?.length === 0}>Save settings</Button>
+        </fieldset>
+      </form>
+    </section>
+    <section className="space-y-3 rounded-md border p-4" aria-labelledby="coding-availability">
+      <h2 id="coding-availability" className="font-semibold">Submission availability</h2>
+      <p className="text-sm text-muted-foreground">
+        Times use your local time zone ({Intl.DateTimeFormat().resolvedOptions().timeZone}). Leave a date blank for no limit on that side.
+      </p>
+      <form onSubmit={(event) => { event.preventDefault(); saveAvailability(); }}>
+        <fieldset disabled={disabled} className="space-y-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="space-y-2 text-sm">
+              Opens (optional)
+              <Input type="datetime-local" step={1} value={opens} onChange={(event) => setOpens(event.target.value)} />
+            </label>
+            <label className="space-y-2 text-sm">
+              Closes for submissions (optional)
+              <Input type="datetime-local" step={1} value={closes} onChange={(event) => setCloses(event.target.value)} />
+            </label>
+          </div>
+          <Button type="submit" disabled={!opensDirty && !closesDirty}>Save availability</Button>
         </fieldset>
       </form>
     </section>

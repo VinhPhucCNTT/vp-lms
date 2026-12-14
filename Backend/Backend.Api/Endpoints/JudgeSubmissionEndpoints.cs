@@ -45,7 +45,8 @@ public static class JudgeSubmissionEndpoints
         var error = result.Error!;
         return error.Code switch
         {
-            ProblemSubmissionService.ActiveSubmissionCode => TypedResults.Conflict(error),
+            ProblemSubmissionService.ActiveSubmissionCode or ProblemSubmissionService.NotYetOpenCode or
+                ProblemSubmissionService.ClosedCode => TypedResults.Conflict(error),
             ProblemSubmissionService.NotFoundCode => TypedResults.NotFound(error),
             ProblemSubmissionService.UnavailableCode => TypedResults.Json(error, statusCode: StatusCodes.Status503ServiceUnavailable),
             _ => TypedResults.BadRequest(error)

@@ -293,6 +293,92 @@ public sealed class CodingProblemParticipationTests(WorkspaceApiFactory api)
         Assert.Equal(1, publisher.Count);
     }
 
+    [Fact]
+    public async Task WindowGatesNewSubmissionsAndPreservesExistingWorkAndResults()
+    {
+        await using var data = await CreateFixtureAsync();
+        using var owner = await data.Workspace.LoginAsync(data.Workspace.Owner);
+        using var student = await data.Workspace.LoginAsync(data.Workspace.Student);
+        using var outsider = await data.Workspace.LoginAsync(data.Workspace.Unenrolled);
+        var ownerToken = await TokenAsync(owner);
+        var studentToken = await TokenAsync(student);
+        var ownerPath = "/api/coding-problems/instructor/" + data.ActivitySqid;
+        var managed = (await owner.GetFromJsonAsync<ManagedCodingProblem>(ownerPath))!;
+        Assert.Null(managed.AvailableFrom);
+        Assert.Null(managed.AvailableUntil);
+        await using var db = await api.OpenDbAsync();
+        var now = await JudgeDatabaseClock.ReadUtcAsync(db, default);
+        var request = new ProblemSubmissionRequest(api.Encode(data.Trusted.Id), "print(2)");
+        var legacy = await student.GetStringAsync(data.OwnResult);
+        JudgeSubmissionMessage? delivery = null;
+        var publisher = new TestPublisher(message =>
+        {
+            delivery = message;
+            return Task.FromResult(JudgePublicationOutcome.Confirmed);
+        });
+        using var testHost = api.WithPublisher(publisher);
+        using var enabled = await api.LoginAsync(data.Workspace.Student.Email, WorkspaceData.Password, testHost.CreateClient());
+        var enabledToken = await TokenAsync(enabled);
+
+        async Task Schedule(DateTime? opens, DateTime? closes, string state)
+        {
+            using var result = await InstructorModuleManagementTests.JsonAsync(owner, HttpMethod.Put, ownerPath + "/availability",
+                ownerToken, new { expectedRevision = managed.Revision, availableFrom = opens, availableUntil = closes });
+            Assert.True(result.IsSuccessStatusCode, await result.Content.ReadAsStringAsync());
+            managed = (await result.Content.ReadFromJsonAsync<ManagedCodingProblem>())!;
+            var detail = Assert.IsType<CodingProblemResponse>(await student.GetFromJsonAsync<CodingProblemResponse>(data.Detail));
+            Assert.Equal(state, detail.AvailabilityState);
+            Assert.Equal(managed.AvailableFrom, detail.AvailableFrom);
+            Assert.Equal(managed.AvailableUntil, detail.AvailableUntil);
+            Assert.Equal(DateTimeKind.Utc, detail.AvailabilityCheckedAt.Kind);
+            Assert.NotEmpty(detail.ProblemStatementMarkdown);
+            Assert.NotEmpty(detail.Examples);
+            Assert.Contains(detail.CompilerProfiles, profile => profile.Id == request.ProfileId);
+        }
+
+        await Schedule(now.AddHours(1), null, "NotYetOpen");
+        await ExpectAsync(HttpStatusCode.NotFound, outsider.GetAsync(data.Detail));
+        await ExpectAsync(HttpStatusCode.NotFound, PostAsync(outsider, data.Submit, await TokenAsync(outsider), request),
+            "judge.not_found");
+        await ExpectAsync(HttpStatusCode.Conflict, PostAsync(student, data.Submit, studentToken, request), "judge.not_yet_open");
+        await ExpectAsync(HttpStatusCode.Conflict, PostAsync(enabled, data.Submit, enabledToken, request), "judge.not_yet_open");
+        await Schedule(null, now.AddHours(-1), "Closed");
+        await ExpectAsync(HttpStatusCode.BadRequest, PostAsync(student, data.Submit, studentToken,
+            request with { ProfileId = api.Encode(data.OtherProfile.Id) }), "judge.invalid_profile");
+        await ExpectAsync(HttpStatusCode.Conflict, PostAsync(student, data.Submit, studentToken, request), "judge.closed");
+        await ExpectAsync(HttpStatusCode.Conflict, PostAsync(enabled, data.Submit, enabledToken, request), "judge.closed");
+        Assert.Equal(1, await db.ProblemSubmissions.CountAsync(row => row.UserId == data.Workspace.Student.Id));
+        Assert.Equal(0, publisher.Count);
+        Assert.Equal(legacy, await student.GetStringAsync(data.OwnResult));
+
+        await Schedule(now.AddHours(-1), now.AddHours(1), "Open");
+        await ExpectAsync(HttpStatusCode.ServiceUnavailable, PostAsync(student, data.Submit, studentToken, request),
+            "judge.execution_unavailable");
+        Assert.Equal(1, await db.ProblemSubmissions.CountAsync(row => row.UserId == data.Workspace.Student.Id));
+        using var admitted = await PostAsync(enabled, data.Submit, enabledToken, request);
+        Assert.Equal(HttpStatusCode.Accepted, admitted.StatusCode);
+        var message = Assert.IsType<JudgeSubmissionMessage>(delivery);
+        var receipt = admitted.Headers.Location!.OriginalString;
+
+        await Schedule(null, now.AddHours(-1), "Closed");
+        Assert.Equal("Queued", (await student.GetFromJsonAsync<ProblemSubmissionResponse>(receipt))!.Status);
+        var lifecycle = new ProblemSubmissionLifecycle(api.DbFactory);
+        var claim = Assert.IsType<JudgeClaim>(await lifecycle.ClaimAsync(message.SubmissionId, message.DispatchToken, default));
+        await Schedule(now.AddHours(2), null, "NotYetOpen");
+        Assert.Equal("Running", (await student.GetFromJsonAsync<ProblemSubmissionResponse>(receipt))!.Status);
+        var outcomes = claim.Cases.Select(test => new JudgeCaseOutcome(test.Id, test.IsVisible,
+            !test.IsVisible, "private output", "private diagnostic")).ToArray();
+        Assert.True(await lifecycle.FinalizeAsync(message.SubmissionId, message.DispatchToken, SubmissionStatus.WrongAnswer, outcomes, default));
+        var saved = await student.GetFromJsonAsync<ProblemSubmissionResponse>(receipt);
+        Assert.Equal("Failed", saved!.Status);
+        Assert.Equal(request.SourceCode, saved.SourceCode);
+        Assert.All(saved.HiddenResults, item => Assert.Equal("Failed", item.Outcome));
+        Assert.DoesNotContain("private output", await student.GetStringAsync(receipt));
+        await ExpectAsync(HttpStatusCode.NotFound, outsider.GetAsync(receipt));
+        Assert.Equal(legacy, await student.GetStringAsync(data.OwnResult));
+        Assert.Equal(1, publisher.Count);
+    }
+
     private sealed class TestPublisher(Func<JudgeSubmissionMessage, Task<JudgePublicationOutcome>> publish) : IJudgePublisher
     {
         public int Count { get; private set; }

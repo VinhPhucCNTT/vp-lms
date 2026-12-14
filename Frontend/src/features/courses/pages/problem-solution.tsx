@@ -68,15 +68,50 @@ function ProblemDetail({ courseId, activityId, token, scope }: {
   scope: string;
 }) {
   // The route and account key resets the editor and discards stale detail responses.
-  const { data, loading, error, reload } = useApi(async () => {
+  const { data, loading, error, reload } = useApi(async (signal) => {
+    const requestedAt = performance.now();
     try {
-      const problem = await judgeApi.getProblem(activityId);
-      return problem?.activityId === activityId && problem.courseId === courseId ? problem : null;
+      const problem = await judgeApi.getProblem(activityId, signal);
+      return problem?.activityId === activityId && problem.courseId === courseId
+        ? { problem, requestedAt, receivedAt: performance.now() }
+        : null;
     } catch (error) {
       if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null;
       throw error;
     }
-  });
+  }, [token]);
+
+  useEffect(() => {
+    function refreshVisiblePage() {
+      if (document.visibilityState === "visible") reload();
+    }
+    window.addEventListener("focus", reload);
+    document.addEventListener("visibilitychange", refreshVisiblePage);
+    return () => {
+      window.removeEventListener("focus", reload);
+      document.removeEventListener("visibilitychange", refreshVisiblePage);
+    };
+  }, [reload]);
+
+  useEffect(() => {
+    if (!data || loading || error) return;
+    const { problem, receivedAt } = data;
+    const boundary = problem.availabilityState === "NotYetOpen" ? problem.availableFrom :
+      problem.availabilityState === "Open" ? problem.availableUntil : null;
+    if (!boundary) return;
+    // Use elapsed time from the server sample so a skewed client clock does not drive refreshes.
+    const delay = Date.parse(boundary) - Date.parse(problem.availabilityCheckedAt);
+    if (!Number.isFinite(delay)) return;
+    const due = receivedAt + Math.max(delay, 0) + 25;
+    let timer: number;
+    function schedule() {
+      const remaining = due - performance.now();
+      if (remaining <= 0) reload();
+      else timer = window.setTimeout(schedule, Math.min(Math.ceil(remaining), 2_147_483_647));
+    }
+    schedule();
+    return () => window.clearTimeout(timer);
+  }, [data, loading, error, reload]);
 
   if (getToken() !== token) return <EmptyState message="Sign in again to access this coding problem." />;
   if (!data) {
@@ -88,13 +123,15 @@ function ProblemDetail({ courseId, activityId, token, scope }: {
   return (
     <>
       {error && <ErrorState message={error} onRetry={reload} />}
-      <CodingWorkspace problem={data} scope={scope} token={token} refreshing={loading} refreshProblem={reload} />
+      <CodingWorkspace problem={data.problem} requestedAt={data.requestedAt}
+        scope={scope} token={token} refreshing={loading} refreshProblem={reload} />
     </>
   );
 }
 
-function CodingWorkspace({ problem, scope, token, refreshing, refreshProblem }: {
+function CodingWorkspace({ problem, requestedAt, scope, token, refreshing, refreshProblem }: {
   problem: StudentCodingProblem;
+  requestedAt: number;
   scope: string;
   token: string;
   refreshing: boolean;
@@ -106,6 +143,10 @@ function CodingWorkspace({ problem, scope, token, refreshing, refreshProblem }: 
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>();
   const [restoredLanguage, setRestoredLanguage] = useState<string | null>(null);
   const [rejectedProfileProblem, setRejectedProfileProblem] = useState<StudentCodingProblem | null>(null);
+  const [windowRejection, setWindowRejection] = useState<{
+    observedAt: number;
+    state: "NotYetOpen" | "Closed";
+  } | null>(null);
   const [receipt, setReceipt] = useState<SubmissionReceipt | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [uncertain, setUncertain] = useState(false);
@@ -134,6 +175,8 @@ function CodingWorkspace({ problem, scope, token, refreshing, refreshProblem }: 
   const editorLanguage = language === "Python" ? "python" : language === "C" ? "c" :
     language === "Cpp" ? "cpp" : "plaintext";
   const profilesNeedRefresh = rejectedProfileProblem === problem;
+  const availability = windowRejection && requestedAt <= windowRejection.observedAt
+    ? windowRejection.state : problem.availabilityState;
 
   useEffect(() => {
     const restored = resultRead.result;
@@ -149,7 +192,7 @@ function CodingWorkspace({ problem, scope, token, refreshing, refreshProblem }: 
   const waitingForVerdict = knownStatus === undefined
     ? submissionId !== null && resultRead.phase !== "unavailable"
     : isPendingStatus(knownStatus);
-  const submissionBlocked = refreshing || posting || profilesNeedRefresh ||
+  const submissionBlocked = availability !== "Open" || refreshing || posting || profilesNeedRefresh ||
     waitingForVerdict || resultRead.phase === "unauthorized";
 
   async function handleSubmit() {
@@ -189,6 +232,10 @@ function CodingWorkspace({ problem, scope, token, refreshing, refreshProblem }: 
       } else if (response.kind === "rejected") {
         setMessage(response.message);
         if (response.refreshProfiles) setRejectedProfileProblem(problem);
+        if (response.availability && currentToken === token) {
+          setWindowRejection({ observedAt: performance.now(), state: response.availability });
+          refreshProblem();
+        }
       } else {
         setUncertain(true);
       }
@@ -205,6 +252,15 @@ function CodingWorkspace({ problem, scope, token, refreshing, refreshProblem }: 
           <Badge variant="secondary">{problem.difficulty}</Badge>
           <span className="text-sm text-muted-foreground">Time limit {problem.timeLimitMs} ms</span>
           <span className="text-sm text-muted-foreground">Memory limit {problem.memoryLimitMb} MiB</span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 text-sm" role="status">
+          <Badge variant={availability === "Open" ? "success" : "outline"}>
+            {availability === "NotYetOpen" ? "Not yet open for submissions" :
+              availability === "Closed" ? "Closed for submissions" : "Open for submissions"}
+          </Badge>
+          {problem.availableFrom && <span>Opens <LocalTime value={problem.availableFrom} /></span>}
+          {problem.availableUntil && <span>Closes <LocalTime value={problem.availableUntil} /></span>}
         </div>
 
         <div className="grid min-h-0 flex-1 lg:grid-cols-2">
@@ -300,6 +356,13 @@ function CodingWorkspace({ problem, scope, token, refreshing, refreshProblem }: 
       <SubmissionResults read={resultRead} receipt={shownReceipt} examples={problem.examples} />
     </div>
   );
+}
+
+function LocalTime({ value }: { value: string }) {
+  return <time dateTime={value}>{new Date(value).toLocaleString(undefined, {
+    year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+    second: "2-digit", timeZoneName: "short",
+  })}</time>;
 }
 
 function validateSource(sourceCode: string) {
