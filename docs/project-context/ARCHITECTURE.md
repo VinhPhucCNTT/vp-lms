@@ -70,6 +70,26 @@ Accepted 10C implementation revision `a32c9d5eedb4c49586232749b27c2ee05725b3be` 
 
 Student course and content reads, assignment participation and attachments, assessment participation and password management, instructor assignment review and grading, and student coding access remain available. External API consumers were unverified.
 
+## Lesson attachments
+
+The lesson detail response includes `info.attachments`, including an empty array for lessons with no saved attachments. Attachment metadata contains the encoded file ID, original filename and byte count. Management uses the Instructor/Admin policy with actual course ownership and live lesson, activity, module and course records. Owners can attach or remove files on drafts and published lessons. Students need an active enrollment and a published course, module and lesson. Closing enrollment preserves existing student access. Unpublishing blocks subsequent student downloads, and republication restores access to remaining attachments. Already-authorized streams may finish.
+
+| Operation | Route |
+| --- | --- |
+| List saved attachments | `GET /api/lesson/instructor/{activityId}/attachments` |
+| Upload one multipart `file` | `PUT /api/lesson/instructor/{activityId}/attachments/uploads/{operationId}` |
+| Check an upload | `GET /api/lesson/instructor/{activityId}/attachments/uploads/{operationId}` |
+| Remove an attachment | `DELETE /api/lesson/instructor/{activityId}/attachments/{fileId}` |
+| Download as owner or eligible student | `GET /api/lesson/{activityId}/attachments/{fileId}` |
+
+- Use bearer authentication and antiforgery for both mutations. Upload recovery returns `saved`, `removed` or `absent`. A recovery miss can precede a later commit. Resend the same UUID with the same filename and bytes when retrying. A matching replay returns the original asset even at quota. A changed or removed upload returns 409. A repeat removal of the same known attachment returns 204.
+- Each lesson allows five live files of up to 10 MiB each. Files must be nonempty and have a safe filename of at most 200 characters. The case-insensitive allowlist is PDF, DOCX, TXT, MD, XLSX, CSV, PPTX, PNG, JPG, JPEG, PY, C, CPP, H and HPP. Downloads use attachment disposition, `application/octet-stream` and `nosniff`. Extension validation provides no malware scanning or content verification.
+- Apply `20261214213049_LessonAttachments` to the intended database using the direct EF database update workflow. The additive table requires no backfill. **Upgrade every serving API instance before uploading any lesson files.** Older binaries use a generic public file fallback. During rollback, keep old binaries isolated from storage containing lesson attachments and from the serving path for those files. Database rollback alone leaves bytes on disk and removes the database association used to deny public access.
+- Keep `FileStorage:RootPath` private and outside all static serving. Lesson bytes use `lesson-attachments/YYYY/MM` below that root, with generated physical names. Verification environments need a separate root from ordinary development. The generic route denies both paths in the lesson category and assets with any lesson attachment association, including removed rows.
+- A per-lesson transaction lock serializes upload and removal. The asset and association commit together. Removal retains the operation UUID and asset metadata while revoking access at commit. Physical deletion is best effort after confirmed removal. A crash, uncertain commit or failed deletion can leave private bytes behind. Use a controlled maintenance window to reconcile orphaned bytes against retained records before deleting them.
+- The instructor editor loads attachments independently of the lesson draft. A pending upload stores its operation UUID in same-tab storage scoped to the API, signed-in account and saved lesson. File bytes stay in memory. A reload may require file reselection. Exact recovery resolves saved and removed operations, and an absent lookup enables an explicit same-UUID retry. Pending removal keeps the file ID for a list check or a repeat delete. Changing lesson or session aborts pending requests locally and prevents their responses from changing the next view.
+- The student workspace shows the saved file list below Markdown or on its own for an attachment-only lesson. Both views use the scoped authenticated download route. A fresh authorization decision applies even when an earlier list still shows the file.
+
 ## Instructor assignment authoring
 
 | Operation | Route |

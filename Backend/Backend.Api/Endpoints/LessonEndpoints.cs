@@ -18,11 +18,13 @@ public static class LessonEndpoints
         lesson.MapPost("{moduleId}", HandleCreate).WithLessonMutation();
         lesson.MapPut("{activityId}", HandleUpdate).WithLessonMutation();
         lesson.MapPost("{activityId}/set-publish", HandleSetPublish).WithLessonMutation();
+        lesson.AddLessonAttachmentEndpoints();
     }
 
     private static async Task<Results<Ok<LessonResponse>, BadRequest, NotFound>> HandleGetById(
-        string activityId, SqidsEncoder<long> sqidsEncoder, ILessonService lessonService, CancellationToken ct)
+        string activityId, SqidsEncoder<long> sqidsEncoder, ILessonService lessonService, HttpContext context, CancellationToken ct)
     {
+        context.Response.Headers.CacheControl = "private, no-store";
         var decoded = sqidsEncoder.Decode(activityId);
         if (decoded.Count != 1)
             return TypedResults.BadRequest();

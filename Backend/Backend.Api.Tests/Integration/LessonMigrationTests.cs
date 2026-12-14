@@ -3,6 +3,7 @@ using Backend.Api.Services.Assessments;
 using Backend.Api.Services.Content;
 using Backend.Api.Services.Development;
 using Backend.Persistence.Data;
+using Backend.Persistence.Entities.Assignments;
 using Backend.Persistence.Entities.Assessments;
 using Backend.Persistence.Entities.Content;
 using Backend.Persistence.Entities.Courses;
@@ -21,6 +22,7 @@ namespace Backend.Api.Tests.Integration;
 public sealed class LessonMigrationTests
 {
     private const string PreviousMigration = "20261209075051_ModuleCreationIdentity";
+    private const string BeforeAttachments = "20261214184042_CodingProblemAvailability";
 
     [Theory]
     [InlineData(false)]
@@ -41,6 +43,7 @@ public sealed class LessonMigrationTests
                 options.UseNpgsql(isolated.ConnectionString).UseSnakeCaseNamingConvention()).BuildServiceProvider();
             await using var db = await services.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContextAsync();
 
+            long? existingAssignmentFileId = null;
             if (upgrade)
             {
                 await db.GetService<IMigrator>().MigrateAsync(PreviousMigration);
@@ -49,6 +52,25 @@ public sealed class LessonMigrationTests
                     SELECT order_index AS "Value" FROM course_activities
                     WHERE is_deleted = false GROUP BY module_id, order_index HAVING count(*) > 1
                     """).ToListAsync());
+                await db.GetService<IMigrator>().MigrateAsync(BeforeAttachments);
+                var assignment = new Assignment
+                {
+                    ActivityId = 100, InstructionsMD = "Existing assignment", SubmissionType = SubmissionType.File
+                };
+                var submission = new AssignmentSubmission { Assignment = assignment, UserId = 10, SubmittedOn = DateTime.UtcNow };
+                var assignmentFile = new AssignmentFile
+                {
+                    Submission = submission,
+                    File = new FileAsset
+                    {
+                        UserId = 10, StoragePath = "submissions/legacy.txt", OriginalFileName = "legacy.txt",
+                        ContentType = "text/plain", SizeInBytes = 42
+                    }
+                };
+                db.AssignmentFiles.Add(assignmentFile);
+                await db.SaveChangesAsync();
+                existingAssignmentFileId = assignmentFile.Id;
+                db.ChangeTracker.Clear();
             }
 
             await db.Database.MigrateAsync();
@@ -62,9 +84,26 @@ public sealed class LessonMigrationTests
                 index.Contains("(module_id, order_index)") && index.Contains("WHERE (is_deleted = false)"));
             Assert.Contains(indexes, index => index.Contains("CREATE UNIQUE INDEX") &&
                 index.Contains("(module_id, creation_operation_id)") && index.EndsWith("WHERE (creation_operation_id IS NOT NULL)"));
+            var attachmentIndexes = await db.Database.SqlQueryRaw<string>("""
+                SELECT indexdef AS "Value" FROM pg_indexes
+                WHERE schemaname = current_schema() AND tablename = 'lesson_attachments'
+                """).ToListAsync();
+            Assert.Contains(attachmentIndexes, index => index.StartsWith("CREATE UNIQUE INDEX") &&
+                index.EndsWith("(file_asset_id)"));
+            Assert.Contains(attachmentIndexes, index => index.StartsWith("CREATE UNIQUE INDEX") &&
+                index.EndsWith("(lesson_id, upload_operation_id)"));
+            Assert.Empty(await db.LessonAttachments.IgnoreQueryFilters().ToListAsync());
 
             if (upgrade)
+            {
                 await AssertLegacyRowsAsync(db);
+                var file = await db.AssignmentFiles.AsNoTracking().Include(f => f.File)
+                    .Include(f => f.Submission.Assignment).SingleAsync(f => f.Id == existingAssignmentFileId);
+                Assert.Equal("Existing assignment", file.Submission.Assignment.InstructionsMD);
+                Assert.NotNull(file.Submission.SubmittedOn);
+                Assert.Equal("submissions/legacy.txt", file.File.StoragePath);
+                Assert.Equal(42, file.File.SizeInBytes);
+            }
 
             var workingDirectory = Directory.GetCurrentDirectory();
             try

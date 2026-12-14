@@ -14,6 +14,7 @@ import { MarkdownContent } from "@/shared/components/markdown-content";
 import { ModuleAssignmentAuthoring, type AssignmentSelection } from "./module-assignment-authoring";
 import { ModuleAssessmentCreation } from "./module-assessment-creation";
 import { ModuleCodingCreation } from "./module-coding-creation";
+import { LessonAttachmentManagement } from "./lesson-attachment-management";
 import { codingEditorPath } from "../api/coding-management-api";
 import {
   lessonCreationSchema, lessonManagementApi, lessonTextSchema, maxMarkdownLength,
@@ -494,6 +495,8 @@ export function ModuleLessonManagement({ courseId, moduleId, moduleTitle, accoun
         }}>Close editor</Button>
       </div>
     </form>}
+    {lesson && lesson.id === selectedId &&
+      <LessonAttachmentManagement activityId={lesson.id} token={token} />}
     <form id="new-lesson-form" onSubmit={create} hidden={createForm !== "lesson"}
       className="max-w-3xl space-y-4 border-t pt-4" aria-label="Create lesson">
       <h5 className="font-semibold">New lesson</h5>

@@ -73,6 +73,9 @@ public sealed class WorkspaceApiFactory : IAsyncLifetime
         host!.WithWebHostBuilder(builder => builder.ConfigureServices(services => services.AddSingleton(provider)));
 
     internal WebApplicationFactory<Program> WithCommandInterceptor(DbCommandInterceptor interceptor) =>
+        WithInterceptor(interceptor);
+
+    internal WebApplicationFactory<Program> WithInterceptor(IInterceptor interceptor) =>
         host!.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
             services.ConfigureDbContext<AppDbContext>(options => options.AddInterceptors(interceptor))));
 

@@ -1,6 +1,20 @@
 import { z } from "zod";
 import { ActivityType } from "@/features/activity/activity-api";
 import { api } from "@/lib/api-client";
+import { lessonAttachmentSchema } from "@/features/activity/lesson-attachments-api";
+
+const attachmentListSchema = z.array(lessonAttachmentSchema);
+const attachmentRecoverySchema = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("saved"), attachment: lessonAttachmentSchema }),
+  z.object({ state: z.literal("removed"), attachment: z.null().optional() }),
+  z.object({ state: z.literal("absent"), attachment: z.null().optional() }),
+]);
+
+function attachmentPath(activityId: string) {
+  return `/api/lesson/instructor/${encodeURIComponent(activityId)}/attachments`;
+}
+
+type AttachmentRequest = { expectedSessionId: string; signal: AbortSignal };
 
 export const maxMarkdownLength = 100_000;
 export const lessonTextSchema = z.object({
@@ -51,6 +65,26 @@ function managedCreation(value: unknown, moduleId: string, operationId: string) 
 }
 
 export const lessonManagementApi = {
+  async attachments(activityId: string, options: AttachmentRequest) {
+    return attachmentListSchema.parse(await api.get<unknown>(attachmentPath(activityId), options));
+  },
+
+  async uploadAttachment(activityId: string, operationId: string, file: File, options: AttachmentRequest) {
+    const form = new FormData();
+    form.append("file", file);
+    return lessonAttachmentSchema.parse(await api.put<unknown>(
+      `${attachmentPath(activityId)}/uploads/${encodeURIComponent(operationId)}`, form, options));
+  },
+
+  async recoverAttachment(activityId: string, operationId: string, options: AttachmentRequest) {
+    return attachmentRecoverySchema.parse(await api.get<unknown>(
+      `${attachmentPath(activityId)}/uploads/${encodeURIComponent(operationId)}`, options));
+  },
+
+  removeAttachment(activityId: string, fileId: string, options: AttachmentRequest) {
+    return api.delete<void>(`${attachmentPath(activityId)}/${encodeURIComponent(fileId)}`, options);
+  },
+
   async list(moduleId: string, pageNumber: number, pageSize: number, signal: AbortSignal) {
     const query = new URLSearchParams({ pageNumber: String(pageNumber), pageSize: String(pageSize) });
     const page = pageSchema.parse(await api.get<unknown>(

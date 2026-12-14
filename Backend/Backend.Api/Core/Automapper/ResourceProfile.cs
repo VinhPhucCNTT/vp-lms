@@ -22,7 +22,6 @@ public class ActivityProfile : Profile
             .ForCtorParam("CreatedAt", o => o.MapFrom(x => x.CreatedAt))
             .ForCtorParam("UpdatedAt", o => o.MapFrom(x => x.UpdatedAt));
 
-        CreateMap<Lesson, LessonInfo>();
         CreateMap<Assignment, AssignmentInfo>();
         CreateMap<Assessment, AssessmentInfo>();
     }

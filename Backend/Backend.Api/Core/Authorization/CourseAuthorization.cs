@@ -29,19 +29,30 @@ public class CourseAuthorization(
     public async Task<CourseReadAccess?> GetReadAccessAsync(long courseId, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var canOwn = CanOwnCourse(currentUserService);
+        var userId = currentUserService.UserId;
+        return await ReadableCourses(db, currentUserService)
+            .Where(c => c.Id == courseId)
+            .Select(c => new CourseReadAccess(canOwn && c.InstructorId == userId))
+            .FirstOrDefaultAsync(ct);
+    }
+
+    internal static bool CanOwnCourse(CurrentUserService user) =>
+        user.Principal?.IsInRole(nameof(UserRoles.Instructor)) == true ||
+        user.Principal?.IsInRole(nameof(UserRoles.Admin)) == true;
+
+    internal static IQueryable<Course> ReadableCourses(AppDbContext db, CurrentUserService currentUserService)
+    {
         var userId = currentUserService.UserId;
         var principal = currentUserService.Principal;
         var isStudent = principal?.IsInRole(nameof(UserRoles.Student)) == true;
-        var canOwn = principal?.IsInRole(nameof(UserRoles.Instructor)) == true ||
-            principal?.IsInRole(nameof(UserRoles.Admin)) == true;
+        var canOwn = CanOwnCourse(currentUserService);
 
-        return await db.Courses.AsNoTracking()
-            .Where(c => c.Id == courseId && !c.IsDeleted)
+        return db.Courses.AsNoTracking()
+            .Where(c => !c.IsDeleted)
             .Where(c => (canOwn && c.InstructorId == userId) ||
                 (isStudent && c.IsPublished && db.Enrollments.Any(e =>
-                    e.CourseId == c.Id && e.UserId == userId && !e.IsDeleted)))
-            .Select(c => new CourseReadAccess(canOwn && c.InstructorId == userId))
-            .FirstOrDefaultAsync(ct);
+                    e.CourseId == c.Id && e.UserId == userId && !e.IsDeleted)));
     }
 
     public async Task<bool> IsCourseOwnerAsync(Course course)

@@ -27,6 +27,7 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<RecentCourse> RecentCourses => Set<RecentCourse>();
 
     public DbSet<Lesson> Lessons => Set<Lesson>();
+    public DbSet<LessonAttachment> LessonAttachments => Set<LessonAttachment>();
 
     public DbSet<Assignment> Assignments => Set<Assignment>();
     public DbSet<AssignmentSubmission> AssignmentSubmissions => Set<AssignmentSubmission>();

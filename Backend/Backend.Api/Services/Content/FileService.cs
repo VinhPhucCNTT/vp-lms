@@ -24,6 +24,11 @@ public interface IFileService
 
     public Task<Result<FileAsset>> StageAssignmentFileAsync(IFormFile file, long userId, CancellationToken ct);
 
+    Task<Result<FileAsset>> StageLessonAttachmentAsync(IFormFile file, long userId, CancellationToken ct);
+    bool IsLessonAttachmentPath(string storagePath);
+    IResult? OpenLessonAttachment(FileAsset file);
+    void RemoveStoredLessonAttachment(FileAsset file);
+
     public void RemoveStoredFile(FileAsset file);
 
     public Task<IResult?> GetFileAsync(long fileId, HttpContext context, CancellationToken ct = default);
@@ -42,7 +47,7 @@ public class FileService(
     IAuthorizationService authorization,
     ILogger<FileService> logger) : IFileService
 {
-    private readonly string _root = fileOptions.Value.RootPath;
+    private readonly string _root = Path.GetFullPath(fileOptions.Value.RootPath);
     private readonly IDbContextFactory<AppDbContext> _dbFactory = dbFactory;
 
     public ILogger<FileService> _logger = logger;
@@ -86,8 +91,18 @@ public class FileService(
         return await StageAsync(stream, file.FileName, file.ContentType, userId, FileCategory.AssignmentSubmission, ct);
     }
 
+    public async Task<Result<FileAsset>> StageLessonAttachmentAsync(IFormFile file, long userId, CancellationToken ct)
+    {
+        if (LessonAttachmentPolicy.Validate(file.FileName, file.Length) is { } error)
+            return Result.Failure<FileAsset>(error);
+
+        await using var stream = file.OpenReadStream();
+        return await StageAsync(stream, file.FileName, LessonAttachmentPolicy.DownloadType, userId,
+            FileCategory.LessonAttachment, ct, LessonAttachmentPolicy.MaxFileBytes);
+    }
+
     private async Task<Result<FileAsset>> StageAsync(Stream stream, string originalFileName, string contentType,
-        long userId, FileCategory category, CancellationToken ct)
+        long userId, FileCategory category, CancellationToken ct, long? maxBytes = null)
     {
         var extension = Path.GetExtension(originalFileName);
         var fileName = $"{Guid.NewGuid():N}{extension}";
@@ -100,7 +115,10 @@ public class FileService(
 
         try
         {
-            Directory.CreateDirectory(directory);
+            if (category == FileCategory.LessonAttachment)
+                CreateLessonStorageDirectory(relativeDirectory);
+            else
+                Directory.CreateDirectory(directory);
         }
         catch (Exception ex)
         {
@@ -112,42 +130,55 @@ public class FileService(
         var relativePath = Path.Combine(relativeDirectory, fileName);
         var absolutePath = Path.Combine(_root, relativePath);
         long size = 0;
+        var ownsFile = false;
+        var staged = false;
 
         string hash;
         try
         {
-            await using var output = File.Create(absolutePath);
-            using var sha = SHA256.Create();
-            await using var crypto = new CryptoStream(output, sha, CryptoStreamMode.Write);
-            var buffer = ArrayPool<byte>.Shared.Rent(81920); // Default buffer size of CopyToAsync()
-            int read;
-
-            try
+            await using (var output = new FileStream(absolutePath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                bufferSize: 4096, useAsync: true))
             {
-                while ((read = await stream.ReadAsync(buffer, ct)) > 0)
+                ownsFile = true;
+                using var sha = SHA256.Create();
+                await using var crypto = new CryptoStream(output, sha, CryptoStreamMode.Write);
+                var buffer = ArrayPool<byte>.Shared.Rent(81920);
+                try
                 {
-                    await crypto.WriteAsync(buffer.AsMemory(0, read), ct);
-                    size += read;
+                    int read;
+                    while ((read = await stream.ReadAsync(buffer, ct)) > 0)
+                    {
+                        size += read;
+                        if (size > maxBytes)
+                            return Result.Failure<FileAsset>(LessonAttachmentPolicy.InvalidSize);
+                        await crypto.WriteAsync(buffer.AsMemory(0, read), ct);
+                    }
                 }
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(buffer);
-            }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
+                }
 
-            await crypto.FlushFinalBlockAsync(ct);
-            hash = Convert.ToHexString(sha.Hash!);
+                if (maxBytes.HasValue && size == 0)
+                    return Result.Failure<FileAsset>(LessonAttachmentPolicy.InvalidSize);
+                await crypto.FlushFinalBlockAsync(ct);
+                hash = Convert.ToHexString(sha.Hash!);
+            }
+            staged = true;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            RemoveStoredFileAtPath(absolutePath);
             throw;
         }
         catch (Exception ex)
         {
-            RemoveStoredFileAtPath(absolutePath);
             _logger.LogError(ex, "Failed to write to path {Path}.", absolutePath);
             return Result<FileAsset>.Failure(new Error("file.file_write_error", "Failed to write file."));
+        }
+        finally
+        {
+            if (ownsFile && !staged)
+                RemoveStoredFileAtPath(absolutePath);
         }
 
         return Result.Success(new FileAsset
@@ -163,6 +194,43 @@ public class FileService(
 
     public void RemoveStoredFile(FileAsset file) =>
         RemoveStoredFileAtPath(Path.Combine(_root, file.StoragePath));
+
+    private void CreateLessonStorageDirectory(string relativeDirectory)
+    {
+        Directory.CreateDirectory(_root);
+        var directory = _root;
+        foreach (var segment in relativeDirectory.Split(Path.DirectorySeparatorChar))
+        {
+            directory = Path.Combine(directory, segment);
+            Directory.CreateDirectory(directory);
+            if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Lesson storage contains a redirected directory.");
+        }
+    }
+
+    public void RemoveStoredLessonAttachment(FileAsset file)
+    {
+        if (ResolveLessonAttachment(file) is { } path)
+            RemoveStoredFileAtPath(path);
+    }
+
+    public IResult? OpenLessonAttachment(FileAsset file) =>
+        ResolveLessonAttachment(file) is { } path
+            ? OpenFileResult(file, path, LessonAttachmentPolicy.DownloadType)
+            : null;
+
+    public bool IsLessonAttachmentPath(string storagePath) => ResolveLessonPath(storagePath) is not null;
+
+    private string? ResolveLessonAttachment(FileAsset file)
+    {
+        var path = ResolveLessonPath(file.StoragePath);
+        return path is not null && FileStoragePath.IsRegularFile(_root, path) ? path : null;
+    }
+
+    private string? ResolveLessonPath(string storagePath) =>
+        FileStoragePath.Resolve(_root, storagePath) is { } path && IsInCategory(path, FileCategory.LessonAttachment)
+            ? path
+            : null;
 
     private void RemoveStoredFileAtPath(string path)
     {
@@ -194,10 +262,17 @@ public class FileService(
             .FirstOrDefaultAsync(f => f.Id == fileId, ct);
         if (file is null) return null;
 
+        var path = FileStoragePath.Resolve(_root, file.StoragePath);
+        if (path is null)
+            return null;
+        if (await IsLessonAsset(db, fileId, path, ct))
+        {
+            context.Response.Headers.CacheControl = "private, no-store";
+            return null;
+        }
+
         var assignmentLinks = db.AssignmentFiles.IgnoreQueryFilters().Where(link => link.FileId == fileId);
-        var path = Path.GetFullPath(Path.Combine(_root, file.StoragePath.Replace('\\', '/')));
-        var storagePath = Path.GetRelativePath(_root, path).Replace('\\', '/');
-        if (storagePath.StartsWith(GetFolder(FileCategory.AssignmentSubmission) + "/", StringComparison.OrdinalIgnoreCase) ||
+        if (IsInCategory(path, FileCategory.AssignmentSubmission) ||
             await assignmentLinks.AnyAsync(ct))
         {
             context.Response.Headers.CacheControl = "private, no-store";
@@ -212,8 +287,13 @@ public class FileService(
                         .Any(assignment => assignment.Id == link.Submission.AssignmentId), ct))
                 return null;
         }
+        else if (!IsInCategory(path, FileCategory.Avatar) && !IsInCategory(path, FileCategory.CourseThumbnail) &&
+                 !IsInCategory(path, FileCategory.CourseBackground))
+        {
+            return null;
+        }
 
-        return OpenFileResult(file, path);
+        return FileStoragePath.IsRegularFile(_root, path) ? OpenFileResult(file, path) : null;
     }
 
     public async Task<IResult?> GetInstructorAttachmentAsync(long submissionId, long fileId, CancellationToken ct = default)
@@ -224,18 +304,28 @@ public class FileService(
             .Where(link => link.SubmissionId == submissionId && link.FileId == fileId)
             .Select(link => link.File)
             .FirstOrDefaultAsync(ct);
-        return file is null ? null : OpenFileResult(file, Path.GetFullPath(Path.Combine(_root, file.StoragePath.Replace('\\', '/'))));
+        if (file is null || FileStoragePath.Resolve(_root, file.StoragePath) is not { } path ||
+            await IsLessonAsset(db, fileId, path, ct))
+            return null;
+        return FileStoragePath.IsRegularFile(_root, path) ? OpenFileResult(file, path) : null;
     }
 
-    private static IResult? OpenFileResult(FileAsset file, string path)
+    private Task<bool> IsLessonAsset(AppDbContext db, long fileId, string path, CancellationToken ct) =>
+        IsInCategory(path, FileCategory.LessonAttachment) ? Task.FromResult(true) :
+            db.LessonAttachments.IgnoreQueryFilters().AnyAsync(link => link.FileAssetId == fileId, ct);
+
+    private bool IsInCategory(string path, FileCategory category) =>
+        FileStoragePath.IsBelow(Path.Combine(_root, GetFolder(category)), path);
+
+    private static IResult? OpenFileResult(FileAsset file, string path, string? contentType = null)
     {
         try
         {
             var stream = File.OpenRead(path);
-            return Results.File(stream, file.ContentType, fileDownloadName: file.OriginalFileName,
+            return Results.File(stream, contentType ?? file.ContentType, fileDownloadName: file.OriginalFileName,
                 enableRangeProcessing: true);
         }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return null;
         }

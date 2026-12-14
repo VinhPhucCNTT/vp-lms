@@ -13,4 +13,5 @@ public class Lesson : BaseEntity, ISoftDeletable
 
     // Navigation property
     public CourseActivity Activity { get; set; } = default!;
+    public ICollection<LessonAttachment> Attachments { get; set; } = [];
 }

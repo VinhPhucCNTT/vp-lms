@@ -28,7 +28,7 @@ public interface ILessonService
 public class LessonService(
     IDbContextFactory<AppDbContext> dbFactory,
     IMapper mapper,
-    ICourseAuthorization courseAuthorization,
+    IFileService files,
     SqidsEncoder<long> sqidsEncoder,
     CurrentUserService currentUser) : ILessonService
 {
@@ -38,32 +38,33 @@ public class LessonService(
     public async Task<LessonResponse?> GetLessonByIdAsync(long activityId, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var lessons = db.Lessons
-            .AsNoTracking()
-            .Where(l => l.ActivityId == activityId && l.Activity.Type == ActivityType.Lesson)
-            .Where(l => !l.IsDeleted && !l.Activity.IsDeleted &&
-                !l.Activity.Module.IsDeleted && !l.Activity.Module.Course.IsDeleted);
-
-        var courseId = await lessons.Select(l => (long?)l.Activity.Module.CourseId).FirstOrDefaultAsync(ct);
-        if (courseId is null)
-            return null;
-
-        var access = await courseAuthorization.GetReadAccessAsync(courseId.Value, ct);
-        if (access is null)
-            return null;
-
-        var lesson = await lessons
-            .Where(l => l.Activity.Module.CourseId == courseId)
-            .Where(l => access.IsOwner || (l.Activity.IsPublished &&
-                l.Activity.Module.IsPublished && l.Activity.Module.Course.IsPublished))
-            .Include(l => l.Activity)
-            .FirstOrDefaultAsync(ct);
+        var lesson = await ReadableLesson(db, activityId, currentUser).AsNoTracking().AsSingleQuery()
+            .Select(l => new
+            {
+                l.Activity, l.ContentMarkdown,
+                Attachments = l.Attachments.Where(a => !a.IsDeleted && !a.File.IsDeleted)
+                    .OrderBy(a => a.Id)
+                    .Select(a => new { a.FileAssetId, a.File.OriginalFileName, a.File.SizeInBytes, a.File.StoragePath }).ToList()
+            })
+            .SingleOrDefaultAsync(ct);
 
         return lesson is null
             ? null
             : new LessonResponse(
-                _mapper.Map<ActivityDetailResponse>(lesson.Activity) with { Id = sqidsEncoder.Encode(lesson.ActivityId) },
-                new LessonInfo(lesson.ContentMarkdown));
+                _mapper.Map<ActivityDetailResponse>(lesson.Activity) with { Id = sqidsEncoder.Encode(lesson.Activity.Id) },
+                new LessonInfo(lesson.ContentMarkdown, lesson.Attachments.Where(a => files.IsLessonAttachmentPath(a.StoragePath))
+                    .Select(a => new LessonAttachmentResponse(sqidsEncoder.Encode(a.FileAssetId), a.OriginalFileName, a.SizeInBytes)).ToArray()));
+    }
+
+    internal static IQueryable<Lesson> ReadableLesson(AppDbContext db, long activityId, CurrentUserService user)
+    {
+        var courses = CourseAuthorization.ReadableCourses(db, user);
+        var canOwn = CourseAuthorization.CanOwnCourse(user);
+        var userId = user.UserId;
+        return db.Lessons.Where(l => l.ActivityId == activityId && l.Activity.Type == ActivityType.Lesson &&
+            !l.IsDeleted && !l.Activity.IsDeleted && !l.Activity.Module.IsDeleted && !l.Activity.Module.Course.IsDeleted)
+            .Where(l => courses.Any(c => c.Id == l.Activity.Module.CourseId &&
+                ((canOwn && c.InstructorId == userId) || (l.Activity.IsPublished && l.Activity.Module.IsPublished))));
     }
 
     public async Task<PaginatedResponse<InstructorActivityResponse>?> GetOwnedActivitiesAsync(long moduleId,
@@ -196,10 +197,15 @@ public class LessonService(
     private IQueryable<CourseModule> OwnedModule(AppDbContext db, long moduleId) => db.CourseModules
         .Where(m => m.Id == moduleId && !m.IsDeleted && !m.Course.IsDeleted && m.Course.InstructorId == currentUser.UserId);
 
-    private IQueryable<CourseActivity> OwnedLesson(AppDbContext db, long activityId) => db.CourseActivities
+    private IQueryable<CourseActivity> OwnedLesson(AppDbContext db, long activityId) =>
+        OwnedLesson(db, activityId, currentUser.UserId);
+
+    internal static IQueryable<CourseActivity> OwnedLesson(AppDbContext db, long activityId, long userId) => db.CourseActivities
         .Where(a => a.Id == activityId && a.Type == ActivityType.Lesson && !a.IsDeleted &&
-            !a.Module.IsDeleted && !a.Module.Course.IsDeleted && a.Module.Course.InstructorId == currentUser.UserId &&
-            a.Lesson != null && !a.Lesson.IsDeleted && a.Assignment == null && a.Assessment == null && a.Problem == null);
+            !a.Module.IsDeleted && !a.Module.Course.IsDeleted && a.Module.Course.InstructorId == userId &&
+            a.Lesson != null && !a.Lesson.IsDeleted &&
+            (a.Assignment == null || a.Assignment.IsDeleted) && (a.Assessment == null || a.Assessment.IsDeleted) &&
+            (a.Problem == null || a.Problem.IsDeleted));
 
     private static Task<CourseActivity?> FindCreationAsync(AppDbContext db, long moduleId, Guid operationId, CancellationToken ct) =>
         db.CourseActivities.IgnoreQueryFilters().AsNoTracking()

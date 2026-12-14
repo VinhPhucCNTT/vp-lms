@@ -993,6 +993,58 @@ namespace Backend.Persistence.Migrations
                     b.ToTable("lessons", (string)null);
                 });
 
+            modelBuilder.Entity("Backend.Persistence.Entities.Content.LessonAttachment", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<long>("FileAssetId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("file_asset_id");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_deleted");
+
+                    b.Property<long>("LessonId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("lesson_id");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid>("UploadOperationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("upload_operation_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_lesson_attachments");
+
+                    b.HasAlternateKey("FileAssetId")
+                        .HasName("ak_lesson_attachments_file_asset_id");
+
+                    b.HasAlternateKey("LessonId", "UploadOperationId")
+                        .HasName("ak_lesson_attachments_lesson_id_upload_operation_id");
+
+                    b.ToTable("lesson_attachments", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_lesson_attachments_upload_operation", "upload_operation_id <> '00000000-0000-0000-0000-000000000000'");
+                        });
+                });
+
             modelBuilder.Entity("Backend.Persistence.Entities.Content.ProblemTestCase", b =>
                 {
                     b.Property<long>("Id")
@@ -2249,6 +2301,27 @@ namespace Backend.Persistence.Migrations
                     b.Navigation("Activity");
                 });
 
+            modelBuilder.Entity("Backend.Persistence.Entities.Content.LessonAttachment", b =>
+                {
+                    b.HasOne("Backend.Persistence.Entities.Content.FileAsset", "File")
+                        .WithMany()
+                        .HasForeignKey("FileAssetId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_lesson_attachments_file_assets_file_asset_id");
+
+                    b.HasOne("Backend.Persistence.Entities.Content.Lesson", "Lesson")
+                        .WithMany("Attachments")
+                        .HasForeignKey("LessonId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_lesson_attachments_lessons_lesson_id");
+
+                    b.Navigation("File");
+
+                    b.Navigation("Lesson");
+                });
+
             modelBuilder.Entity("Backend.Persistence.Entities.Content.ProblemTestCase", b =>
                 {
                     b.HasOne("Backend.Persistence.Entities.Content.CodingProblem", "Problem")
@@ -2583,6 +2656,11 @@ namespace Backend.Persistence.Migrations
                     b.Navigation("AssignmentFiles");
 
                     b.Navigation("Course");
+                });
+
+            modelBuilder.Entity("Backend.Persistence.Entities.Content.Lesson", b =>
+                {
+                    b.Navigation("Attachments");
                 });
 
             modelBuilder.Entity("Backend.Persistence.Entities.Courses.Comment", b =>

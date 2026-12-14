@@ -3,8 +3,13 @@ using System.Text.Json.Serialization;
 namespace Backend.Api.Core.Types;
 
 public record LessonInfo(
-    string ContentMarkdown
+    string ContentMarkdown,
+    IReadOnlyList<LessonAttachmentResponse> Attachments
 );
+
+public sealed record LessonAttachmentResponse(string Id, string OriginalFileName, long SizeInBytes);
+
+public sealed record LessonAttachmentRecoveryResponse(string State, LessonAttachmentResponse? Attachment = null);
 
 public record LessonResponse(
     ActivityDetailResponse ActivityInfo,
