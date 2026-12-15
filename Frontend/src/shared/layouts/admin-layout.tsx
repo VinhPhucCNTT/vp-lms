@@ -1,5 +1,5 @@
 import { Link, Outlet, useLocation } from "react-router-dom";
-import { LayoutDashboardIcon, UsersIcon, BookOpenIcon, SettingsIcon, BarChart3Icon, ShieldCheckIcon, LogOutIcon, ChevronDownIcon } from "lucide-react";
+import { LayoutDashboardIcon, UsersIcon, Building2Icon, BookOpenIcon, SettingsIcon, BarChart3Icon, ShieldCheckIcon, LogOutIcon, ChevronDownIcon } from "lucide-react";
 import { useAuth } from "@/features/auth/auth-context";
 import { ModeToggle } from "@/components/theme-toggle";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -10,6 +10,7 @@ import { Separator } from "@/components/ui/separator";
 const navigation = [
   { title: "Dashboard", url: "/admin", icon: LayoutDashboardIcon },
   { title: "User Management", url: "/admin/users", icon: UsersIcon },
+  { title: "Departments", url: "/admin/departments", icon: Building2Icon },
   { title: "Course Catalog", url: "/admin/courses", icon: BookOpenIcon },
   { title: "Reports", url: "/admin/reports", icon: BarChart3Icon },
   { title: "Audit Log", url: "/admin/audit", icon: ShieldCheckIcon },

@@ -33,6 +33,7 @@ function EnrolledCourseCard({ course }: { course: StudentCourseResponse }) {
         {instructorName && (
           <p className="text-sm text-muted-foreground">Instructor: {instructorName}</p>
         )}
+        {course.info.department && <p className="break-words text-sm text-muted-foreground">{course.info.department.name}</p>}
       </CardHeader>
       <CardContent>
         <p className="text-sm text-muted-foreground line-clamp-2">

@@ -1265,6 +1265,7 @@ function RealCourseWorkspace({ courseId, origin }: { courseId: string; origin?: 
                         <Badge variant="success">Published</Badge>
                         <h1 className="mt-2 text-2xl font-bold tracking-tight">{data.course.title}</h1>
                         <p className="text-sm text-muted-foreground">{`${data.course.instructorFirstName} ${data.course.instructorLastName}`.trim()}</p>
+                        {data.course.department && <p className="break-words text-sm text-muted-foreground">{data.course.department.name}</p>}
                     </div>
                 )}
             </div>

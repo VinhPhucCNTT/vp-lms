@@ -26,7 +26,7 @@ public interface ICourseService
 
     public Task<PaginatedResponse<CourseDetailResponse>> QueryCoursesAsync(CourseQueryRequest query, CancellationToken ct = default);
 
-    public Task<CourseSetResponse> CreateCourseAsync(string title, string? description, CancellationToken ct = default);
+    public Task<CourseSetResponse> CreateCourseAsync(string title, string? description, long? departmentId, CancellationToken ct = default);
 
     public Task<CourseSetResponse?> UpdateCourseAsync(long courseId, CoursePatchRequest request, CancellationToken ct = default);
 
@@ -141,7 +141,7 @@ public class CourseService(
     public async Task<CourseSetResponse?> GetOwnedCourseAsync(long courseId, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
-        var course = await OwnedCourse(db, courseId).AsNoTracking().SingleOrDefaultAsync(ct);
+        var course = await OwnedCourse(db, courseId).AsNoTracking().Include(c => c.Department).SingleOrDefaultAsync(ct);
         return course is null ? null : ToCourseSetResponse(course);
     }
 
@@ -158,28 +158,10 @@ public class CourseService(
             .ToListAsync(ct))
         .ConvertAll(ToCourseDetailResponse);
 
-        var departmentCourses = await publishedCourses
-            .Where(c => c.Department != null)
-            .Select(c => new DepartmentCourseRow(
-                c.Department!.Name,
-                new CourseDetailRow(
-                    c.Id,
-                    c.InstructorId,
-                    c.Instructor.FirstName,
-                    c.Instructor.LastName,
-                    c.BackgroundFileId,
-                    c.Title,
-                    c.Description,
-                    c.Enrollments.Count,
-                    c.EnrollmentOpen,
-                    c.IsPublished)))
-            .ToListAsync(ct);
-
+        var departmentCourses = await ProjectCourseDetails(publishedCourses.Where(c => c.DepartmentId != null)).ToListAsync(ct);
         var coursesByDepartment = departmentCourses
-            .GroupBy(c => c.DepartmentName)
-            .ToDictionary(
-                group => group.Key,
-                group => group.Select(c => ToCourseDetailResponse(c.Course)).ToList());
+            .GroupBy(c => c.DepartmentName!)
+            .ToDictionary(group => group.Key, group => group.Select(ToCourseDetailResponse).ToList());
 
         var recentlyUpdated = (await ProjectCourseDetails(publishedCourses
                 .OrderByDescending(c => c.UpdatedAt)
@@ -188,7 +170,7 @@ public class CourseService(
         .ConvertAll(ToCourseDetailResponse);
 
         var withoutDepartment = (await ProjectCourseDetails(publishedCourses
-                .Where(c => c.Department == null)
+                .Where(c => c.DepartmentId == null)
                 .OrderBy(c => c.Title).ThenBy(c => c.Id))
             .ToListAsync(ct))
             .ConvertAll(ToCourseDetailResponse);
@@ -218,6 +200,7 @@ public class CourseService(
             .Skip((query.PageNumber - 1) * query.PageSize)
             .Take(query.PageSize)
             .Include(c => c.Instructor)
+            .Include(c => c.Department)
             .Select(c => _mapper.Map<CourseDetailResponse>(c))
             .ToListAsync(ct);
 
@@ -228,7 +211,7 @@ public class CourseService(
                 list);
     }
 
-    public async Task<CourseSetResponse> CreateCourseAsync(string title, string? description, CancellationToken ct = default)
+    public async Task<CourseSetResponse> CreateCourseAsync(string title, string? description, long? departmentId, CancellationToken ct = default)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var course = new Course
@@ -236,12 +219,13 @@ public class CourseService(
             InstructorId = _currentUserService.UserId,
             Title = title,
             Description = description ?? "",
+            DepartmentId = departmentId,
             IsPublished = false,
             EnrollmentOpen = false
         };
         db.Courses.Add(course);
         await db.SaveChangesAsync(ct);
-        return ToCourseSetResponse(course);
+        return (await GetOwnedCourseAsync(course.Id, ct))!;
     }
 
     public async Task<CourseSetResponse?> UpdateCourseAsync(
@@ -262,6 +246,11 @@ public class CourseService(
         {
             course.Description = request.Description;
             entry.Property(c => c.Description).IsModified = true;
+        }
+        if (request.Department.Supplied)
+        {
+            course.DepartmentId = request.Department.Id;
+            entry.Property(c => c.DepartmentId).IsModified = true;
         }
         if (request.EnrollmentOpen is bool enrollmentOpen)
         {
@@ -341,7 +330,9 @@ public class CourseService(
             c.Description,
             c.Enrollments.Count,
             c.EnrollmentOpen,
-            c.IsPublished));
+            c.IsPublished,
+            c.DepartmentId,
+            c.Department == null ? null : c.Department.Name));
 
     private CourseDetailResponse ToCourseDetailResponse(CourseDetailRow course)
         => new(
@@ -355,7 +346,12 @@ public class CourseService(
             course.Title,
             course.Description,
             course.EnrollmentCount,
-            course.EnrollmentOpen);
+            course.EnrollmentOpen)
+        {
+            Department = course.DepartmentId is long departmentId
+                ? new DepartmentSummary(_sqidsEncoder.Encode(departmentId), course.DepartmentName!)
+                : null
+        };
 
     private sealed record CourseDetailRow(
         long Id,
@@ -367,10 +363,7 @@ public class CourseService(
         string? Description,
         int EnrollmentCount,
         bool EnrollmentOpen,
-        bool IsPublished);
-
-    private sealed record DepartmentCourseRow(
-        string DepartmentName,
-        CourseDetailRow Course);
-
+        bool IsPublished,
+        long? DepartmentId,
+        string? DepartmentName);
 }

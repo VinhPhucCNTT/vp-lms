@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { SearchIcon, UsersIcon } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -9,6 +9,7 @@ import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card"
 import { PageHeader } from "@/shared/components/page-header";
 import { useApi } from "@/lib/use-api";
 import { getToken } from "@/lib/api-client";
+import { getApiSession, subscribeApiSession } from "@/lib/api-session";
 import { LoadingState, ErrorState, EmptyState } from "@/shared/components/api-states";
 import { courseApi } from "../api/course-api";
 import { CourseCreateDialog } from "../components/course-create-dialog";
@@ -19,10 +20,11 @@ const PAGE_SIZE = 9;
 
 export function InstructorCourses() {
   const token = useInstructorReviewSession();
-  return token ? <OwnedCourses key={token} token={token} /> : <p>Sign in as an instructor to manage courses.</p>;
+  const session = useSyncExternalStore(subscribeApiSession, getApiSession);
+  return token && session?.token === token ? <OwnedCourses key={session.id} token={token} sessionId={session.id} /> : <p>Sign in as an instructor to manage courses.</p>;
 }
 
-function OwnedCourses({ token }: { token: string }) {
+function OwnedCourses({ token, sessionId }: { token: string; sessionId: string }) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [page, setPage] = useState(1);
@@ -34,7 +36,7 @@ function OwnedCourses({ token }: { token: string }) {
     <div className="space-y-6">
       <PageHeader title="My Courses" description="Courses you have created and manage"
         breadcrumbs={[{ label: "Dashboard", href: "/instructor" }, { label: "My Courses" }]}
-        actions={<CourseCreateDialog token={token} open={params.get("action") === "create"}
+        actions={<CourseCreateDialog sessionId={sessionId} open={params.get("action") === "create"}
           onOpenChange={(open) => setParams((previous) => {
             const next = new URLSearchParams(previous);
             if (open) next.set("action", "create");
@@ -82,6 +84,7 @@ function CourseResults({ token, search, filter, page, onPageChange }: {
             <Card key={info.id}>
               <CardHeader className="pb-2">
                 <h3 className="font-semibold">{info.title}</h3>
+                {info.department && <p className="break-words text-sm text-muted-foreground">{info.department.name}</p>}
                 <div className="flex flex-wrap gap-2">
                   <Badge variant={isPublished ? "success" : "outline"}>{isPublished ? "Published" : "Unpublished"}</Badge>
                   <Badge variant="outline">Enrollment {info.enrollmentOpen ? "open" : "closed"}</Badge>

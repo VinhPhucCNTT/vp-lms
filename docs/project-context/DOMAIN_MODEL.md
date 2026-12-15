@@ -57,7 +57,7 @@ Scope: source review of the main model and key service paths. Constraints descri
 ## Instructor course lifecycle
 
 - Course ownership comes from the authenticated caller. New courses are unpublished and closed. Publication and enrollment availability are independent persisted fields. Unpublication preserves enrollment, descendants and activity history. Closing enrollment alone preserves eligible student access.
-- The existing partial unique index covers live titles per instructor. Metadata edits preserve image associations. New image uploads, replacement and department selection are deferred. No migration was needed.
+- The existing partial unique index covers live titles per instructor. Metadata edits preserve image associations. New image uploads and replacement remain deferred. Milestone 19 adds optional department selection using the existing course foreign key and database-enforced department name uniqueness. [Department lifecycle and rollout](../DEPARTMENT_ROLLOUT.md)
 - Unpublished enrolled courses expose only their Sqid in the unavailable summary. Assessment deadlines continue while unpublished and are handled through request-driven expiry when authorized access resumes. [10A verification](../../PROJECT_STATUS.md#milestone-10a-verification-and-acceptance)
 
 ## Instructor module lifecycle

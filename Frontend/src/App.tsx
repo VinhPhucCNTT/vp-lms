@@ -41,6 +41,7 @@ import { InstructorAttemptReview } from "@/features/assessments/pages/instructor
 import { QuestionBankList } from "@/features/assessments/pages/question-bank-list";
 import { QuestionBankDetail } from "@/features/assessments/pages/question-bank-detail";
 
+import { DepartmentManagement } from "@/features/admin/pages/department-management";
 import { UserManagement } from "@/features/admin/pages/user-management";
 import { AdminAuditLog } from "@/features/admin/pages/admin-audit-log";
 
@@ -99,6 +100,7 @@ function App() {
                 <Route path="/admin" element={<AdminLayout />}>
                   <Route index element={<AdminDashboard />} />
                   <Route path="users" element={<UserManagement />} />
+                  <Route path="departments" element={<DepartmentManagement />} />
                   <Route path="courses" element={<AdminCourseCatalog />} />
                   <Route path="reports" element={<AdminUnavailable title="Reports" />} />
                   <Route path="audit" element={<AdminAuditLog />} />

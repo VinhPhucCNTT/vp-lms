@@ -253,6 +253,7 @@ app.UseAntiforgery();
 app.AddAuthEndpoints();
 app.AddAntiforgeryEndpoints();
 app.AddCourseEndpoints();
+app.AddDepartmentEndpoints();
 app.AddEnrollmentEndpoints();
 app.AddModuleEndpoints();
 app.AddLessonEndpoints();

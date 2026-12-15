@@ -131,28 +131,36 @@ public static class CourseEndpoints
     }
 
     private static async Task<IResult> HandleCreate(
-        [FromForm] CourseForm form, HttpContext context, ICourseService service, CancellationToken ct)
+        [FromForm] CourseForm? form, HttpContext context, SqidsEncoder<long> sqids, ICourseService service, CancellationToken ct)
     {
         if (context.Request.Form.Files.Count > 0)
             return TypedResults.BadRequest(UnsupportedImage);
 
-        var title = form.Title?.Trim() ?? "";
-        var error = CourseMetadata.Validate(title, form.Description);
+        var title = form?.Title?.Trim() ?? "";
+        var error = CourseMetadata.Validate(title, form?.Description);
         if (error is not null)
             return TypedResults.BadRequest(error);
 
+        if (!CourseDepartmentField.TryRead(context.Request.Form, sqids, out var department))
+            return TypedResults.BadRequest(DepartmentMetadata.InvalidId);
+
         try
         {
-            return TypedResults.Ok(await service.CreateCourseAsync(title, form.Description, ct));
+            return TypedResults.Ok(await service.CreateCourseAsync(title, form?.Description, department.Id, ct));
         }
         catch (DbUpdateException ex) when (IsDuplicateTitle(ex))
         {
             return TypedResults.Conflict(DuplicateTitle);
         }
+        catch (DbUpdateException ex) when (DepartmentMetadata.IsConstraintViolation(ex, PostgresErrorCodes.ForeignKeyViolation,
+            DepartmentMetadata.CourseForeignKey))
+        {
+            return TypedResults.Conflict(DepartmentMetadata.StaleSelection);
+        }
     }
 
     private static async Task<IResult> HandleUpdate(
-        string courseId, [FromForm] CourseForm form, HttpContext context,
+        string courseId, [FromForm] CourseForm? form, HttpContext context,
         SqidsEncoder<long> sqids, ICourseService service, CancellationToken ct)
     {
         var decoded = sqids.Decode(courseId);
@@ -162,24 +170,32 @@ public static class CourseEndpoints
         if (context.Request.Form.Files.Count > 0)
             return TypedResults.BadRequest(UnsupportedImage);
 
-        var title = context.Request.Form.ContainsKey("title") ? form.Title?.Trim() ?? "" : null;
-        var description = context.Request.Form.ContainsKey("description") ? form.Description ?? "" : null;
+        var title = context.Request.Form.ContainsKey("title") ? form?.Title?.Trim() ?? "" : null;
+        var description = context.Request.Form.ContainsKey("description") ? form?.Description ?? "" : null;
         var error = CourseMetadata.Validate(title, description);
         if (error is not null)
             return TypedResults.BadRequest(error);
-        if (title is null && description is null && form.EnrollmentOpen is null)
-            return TypedResults.BadRequest(new Error("course.no_changes", "Supply at least one course field to update."));
-        if (form.EnrollmentOpen is not null && (title is not null || description is not null))
-            return TypedResults.BadRequest(new Error("course.separate_enrollment", "Save enrollment availability separately from course details."));
+        if (!CourseDepartmentField.TryRead(context.Request.Form, sqids, out var department))
+            return await service.GetOwnedCourseAsync(decoded[0], ct) is null
+                ? TypedResults.NotFound() : TypedResults.BadRequest(DepartmentMetadata.InvalidId);
+
+        var patch = new CoursePatchRequest(title, description, form?.EnrollmentOpen, department);
+        if (CourseMetadata.ValidatePatchFields(patch) is { } patchError)
+            return TypedResults.BadRequest(patchError);
 
         try
         {
-            var course = await service.UpdateCourseAsync(decoded[0], new CoursePatchRequest(title, description, form.EnrollmentOpen), ct);
+            var course = await service.UpdateCourseAsync(decoded[0], patch, ct);
             return course is null ? TypedResults.NotFound() : TypedResults.Ok(course);
         }
         catch (DbUpdateException ex) when (IsDuplicateTitle(ex))
         {
             return TypedResults.Conflict(DuplicateTitle);
+        }
+        catch (DbUpdateException ex) when (DepartmentMetadata.IsConstraintViolation(ex, PostgresErrorCodes.ForeignKeyViolation,
+            DepartmentMetadata.CourseForeignKey))
+        {
+            return TypedResults.Conflict(DepartmentMetadata.StaleSelection);
         }
     }
 

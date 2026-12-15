@@ -113,33 +113,8 @@ public static class DevelopmentDataSeeder
             await db.SaveChangesAsync();
         }
 
-        // DEPARTMENTS
-
-        List<Department> departments = [
-            new Department { Name = "Department A" },
-            new Department { Name = "Department B" },
-            new Department { Name = "Department C" },
-        ];
-        List<long> departmentIds = [];
-
-        foreach (var department in departments)
-        {
-            var existing = await db.Departments.FirstOrDefaultAsync(d => d.Name.Equals(department.Name));
-            if (existing is null)
-            {
-                db.Departments.Add(department);
-                await db.SaveChangesAsync();
-                departmentIds.Add(department.Id);
-            }
-            else
-            {
-                departmentIds.Add(existing.Id);
-            }
-        }
-
-        // TEST COURSES
-        await EnsureTestCoursesAsync(db, instructor.Id, departmentIds);
-        await EnsureSampleCoursesAsync(db, instructor.Id, [.. departmentIds.Take(3)]);
+        await EnsureTestCoursesAsync(db, instructor.Id);
+        await EnsureSampleCoursesAsync(db, instructor.Id);
         var now = DateTime.UtcNow;
         await EnsureSampleCourseContentAsync(db, instructor.Id, student.Id, now);
         if (course.IsDeleted)
@@ -344,7 +319,7 @@ public static class DevelopmentDataSeeder
         return user;
     }
 
-    private static async Task EnsureTestCoursesAsync(AppDbContext db, long instructorId, List<long> departmentIds)
+    private static async Task EnsureTestCoursesAsync(AppDbContext db, long instructorId)
     {
         List<Course> courses =
         [
@@ -371,42 +346,36 @@ public static class DevelopmentDataSeeder
             }
         ];
 
-        foreach (var course in courses.Select((x, i) => new { Value = x, Index = i }))
+        foreach (var course in courses)
         {
-            var departmentId = departmentIds.Skip(course.Index).FirstOrDefault();
-
-            var existingCourse = await db.Courses.FirstOrDefaultAsync(c => c.Title == course.Value.Title);
+            var existingCourse = await db.Courses.IgnoreQueryFilters()
+                .Where(c => c.InstructorId == instructorId && c.Title == course.Title)
+                .OrderBy(c => c.IsDeleted).ThenBy(c => c.Id)
+                .FirstOrDefaultAsync();
             if (existingCourse is not null)
             {
-                existingCourse.DepartmentId = departmentId;
-                existingCourse.Description = course.Value.Description;
-                existingCourse.IsPublished = course.Value.IsPublished;
-                existingCourse.EnrollmentOpen = course.Value.EnrollmentOpen;
-
-                db.Courses.Update(existingCourse);
+                if (existingCourse.IsDeleted)
+                    continue;
+                existingCourse.Description = course.Description;
+                existingCourse.IsPublished = course.IsPublished;
+                existingCourse.EnrollmentOpen = course.EnrollmentOpen;
             }
             else
             {
-                course.Value.DepartmentId = departmentId;
-
-                db.Courses.Add(course.Value);
+                db.Courses.Add(course);
             }
         }
 
         await db.SaveChangesAsync();
     }
-
-    // NOTE: Should be ran after ensuring departments
-    private static async Task EnsureSampleCoursesAsync(AppDbContext db, long instructorId, long[] departmentIds)
+    private static async Task EnsureSampleCoursesAsync(AppDbContext db, long instructorId)
     {
-        System.Diagnostics.Debug.Assert(departmentIds.Length == 3);
 
         var courses = new List<Course>
         {
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[0],
                 Title = ProgrammingCourseTitle,
                 Description = "Learn programming fundamentals, including variables, loops, conditionals, and functions.",
                 IsPublished = true,
@@ -415,7 +384,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[0],
                 Title = "Data Structures and Algorithms",
                 Description = "Explore arrays, linked lists, stacks, queues, trees, graphs, and common algorithms.",
                 IsPublished = true,
@@ -424,7 +392,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[0],
                 Title = "Object-Oriented Programming",
                 Description = "Understand classes, objects, inheritance, polymorphism, abstraction, and encapsulation.",
                 IsPublished = true,
@@ -433,7 +400,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[1],
                 Title = "Database Management Systems",
                 Description = "Learn relational databases, SQL queries, normalization, indexing, and transactions.",
                 IsPublished = true,
@@ -442,7 +408,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[1],
                 Title = "Web Development Fundamentals",
                 Description = "Build responsive websites using HTML, CSS, JavaScript, and modern web technologies.",
                 IsPublished = true,
@@ -451,7 +416,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[1],
                 Title = "Backend Development with ASP.NET Core",
                 Description = "Develop RESTful APIs using C#, ASP.NET Core, Entity Framework Core, and PostgreSQL.",
                 IsPublished = true,
@@ -460,7 +424,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[2],
                 Title = "Introduction to Computer Networks",
                 Description = "Study network protocols, TCP/IP, routing, switching, and network security fundamentals.",
                 IsPublished = true,
@@ -469,7 +432,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[2],
                 Title = "Operating Systems",
                 Description = "Explore processes, threads, memory management, file systems, and concurrency.",
                 IsPublished = true,
@@ -478,7 +440,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[2],
                 Title = "Software Engineering Principles",
                 Description = "Learn software design, requirements analysis, testing, version control, and Agile practices.",
                 IsPublished = true,
@@ -487,7 +448,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[0],
                 Title = "Introduction to Artificial Intelligence",
                 Description = "Discover AI concepts, search algorithms, knowledge representation, and intelligent agents.",
                 IsPublished = true,
@@ -496,7 +456,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[1],
                 Title = "Cloud Computing Fundamentals",
                 Description = "Understand cloud architecture, virtualization, containers, deployment, and cloud services.",
                 IsPublished = false,
@@ -505,7 +464,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[2],
                 Title = "Cybersecurity Essentials",
                 Description = "Learn security principles, cryptography, authentication, common vulnerabilities, and defenses.",
                 IsPublished = false,
@@ -514,7 +472,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[0],
                 Title = "Advanced C# Programming",
                 Description = "Explore generics, delegates, LINQ, asynchronous programming, and advanced C# features.",
                 IsPublished = true,
@@ -523,7 +480,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[1],
                 Title = "Frontend Development with React",
                 Description = "Build interactive web applications using React, TypeScript, hooks, and component-based architecture.",
                 IsPublished = true,
@@ -532,7 +488,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[1],
                 Title = "RESTful API Design",
                 Description = "Learn API architecture, HTTP methods, authentication, validation, and REST best practices.",
                 IsPublished = true,
@@ -541,7 +496,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[0],
                 Title = "Algorithm Design and Analysis",
                 Description = "Study algorithm complexity, divide-and-conquer, greedy algorithms, and dynamic programming.",
                 IsPublished = true,
@@ -550,7 +504,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[2],
                 Title = "Linux System Administration",
                 Description = "Learn Linux commands, shell scripting, process management, permissions, and server administration.",
                 IsPublished = true,
@@ -559,7 +512,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[1],
                 Title = "Introduction to DevOps",
                 Description = "Explore CI/CD pipelines, Docker, infrastructure automation, and deployment workflows.",
                 IsPublished = true,
@@ -568,7 +520,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[0],
                 Title = "Machine Learning Fundamentals",
                 Description = "Understand supervised learning, regression, classification, model evaluation, and feature engineering.",
                 IsPublished = true,
@@ -577,7 +528,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[2],
                 Title = "Distributed Systems",
                 Description = "Study distributed architectures, consistency, replication, fault tolerance, and messaging systems.",
                 IsPublished = true,
@@ -586,7 +536,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[1],
                 Title = "Software Testing and Quality Assurance",
                 Description = "Learn unit testing, integration testing, test automation, mocking, and software quality practices.",
                 IsPublished = true,
@@ -595,7 +544,6 @@ public static class DevelopmentDataSeeder
             new()
             {
                 InstructorId = instructorId,
-                DepartmentId = departmentIds[0],
                 Title = "Introduction to Data Science",
                 Description = "Explore data cleaning, exploratory analysis, visualization, statistics, and data-driven decision making.",
                 IsPublished = true,
@@ -614,12 +562,9 @@ public static class DevelopmentDataSeeder
                 if (existing.IsDeleted)
                     continue;
 
-                existing.DepartmentId = course.DepartmentId;
                 existing.Description = course.Description;
                 existing.IsPublished = course.IsPublished;
                 existing.EnrollmentOpen = course.EnrollmentOpen;
-
-                db.Courses.Update(existing);
             }
             else
             {

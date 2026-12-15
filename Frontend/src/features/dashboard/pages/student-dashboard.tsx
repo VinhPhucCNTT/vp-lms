@@ -71,6 +71,7 @@ export function StudentDashboard() {
                       </div>
                     </CardHeader>
                     <CardContent className="p-4 pt-0">
+                      {course.info.department && <p className="break-words text-sm text-muted-foreground">{course.info.department.name}</p>}
                       <p className="text-sm text-muted-foreground line-clamp-2">{course.info.description}</p>
                     </CardContent>
                   </Card>

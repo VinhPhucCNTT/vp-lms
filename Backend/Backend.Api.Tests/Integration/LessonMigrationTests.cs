@@ -8,6 +8,7 @@ using Backend.Persistence.Entities.Assessments;
 using Backend.Persistence.Entities.Content;
 using Backend.Persistence.Entities.Courses;
 using Backend.Persistence.Entities.Judge;
+using Backend.Persistence.Entities.Users;
 using Backend.Persistence.Judge;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -109,6 +110,20 @@ public sealed class LessonMigrationTests
             try
             {
                 Directory.SetCurrentDirectory(FindApiSource());
+                if (!upgrade)
+                {
+                    db.Courses.Add(new Course
+                    {
+                        Title = "Test course 1",
+                        Description = "Another owner's course",
+                        Instructor = new User
+                        {
+                            Email = "lesson-migration-other-owner@example.test", FirstName = "Other",
+                            LastName = "Owner", PasswordHash = "unused", Role = UserRoles.Instructor
+                        }
+                    });
+                    await db.SaveChangesAsync();
+                }
                 await DevelopmentDataSeeder.SeedAsync(services);
                 var seeded = await db.CourseActivities.IgnoreQueryFilters().OrderBy(a => a.Id).Select(a =>
                     new { a.Id, a.ModuleId, a.Title, a.Type, a.OrderIndex, a.IsPublished, a.IsDeleted }).ToListAsync();
@@ -135,6 +150,8 @@ public sealed class LessonMigrationTests
                     await AssertWelcomeQuizPreservedAsync(db, services);
                 await AssertProgrammingAssessmentsPreservedAsync(db, services, removePassword: upgrade);
                 await AssertCodingFixturePreservedAsync(db, services);
+                if (!upgrade)
+                    await AssertDepartmentStateSurvivesSeedingAsync(db, services);
             }
             finally
             {
@@ -148,6 +165,46 @@ public sealed class LessonMigrationTests
         }
     }
 
+    private static async Task AssertDepartmentStateSurvivesSeedingAsync(AppDbContext db, IServiceProvider services)
+    {
+        var owner = await db.Users.SingleAsync(row => row.Email == DevelopmentDataSeeder.InstructorEmail);
+        var fixture = await db.Courses.SingleAsync(c => c.InstructorId == owner.Id && c.Title == "Test course 1");
+        var sample = await db.Courses.SingleAsync(c => c.InstructorId == owner.Id && c.Title == "Data Structures and Algorithms");
+        var retained = await db.Courses.SingleAsync(c => c.InstructorId == owner.Id && c.Title == "Test course 3");
+        Assert.Empty(await db.Departments.ToListAsync());
+        Assert.Null(fixture.DepartmentId);
+        Assert.Null(sample.DepartmentId);
+        var old = new Department { Name = "Department A" };
+        var next = new Department { Name = "Department B" };
+        var unused = new Department { Name = "Department C" };
+        db.Departments.AddRange(old, next, unused);
+        fixture.Department = old;
+        sample.Department = old;
+        retained.Department = old;
+        retained.IsDeleted = true;
+        await db.SaveChangesAsync();
+
+        fixture.Department = next;
+        sample.Department = null;
+        next.Name = "Renamed sample department";
+        db.Departments.Remove(unused);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await DevelopmentDataSeeder.SeedAsync(services);
+        await DevelopmentDataSeeder.SeedAsync(services);
+        Assert.Equal(new[] { "Department A", "Renamed sample department" },
+            await db.Departments.OrderBy(department => department.Id).Select(department => department.Name).ToArrayAsync());
+        Assert.Equal(next.Id, await db.Courses.Where(c => c.Id == fixture.Id).Select(c => c.DepartmentId).SingleAsync());
+        Assert.Null(await db.Courses.Where(c => c.Id == sample.Id).Select(c => c.DepartmentId).SingleAsync());
+        Assert.Equal(old.Id, await db.Courses.IgnoreQueryFilters().Where(c => c.Id == retained.Id && c.IsDeleted)
+            .Select(c => c.DepartmentId).SingleAsync());
+        Assert.False(await db.Courses.AnyAsync(c => c.InstructorId == owner.Id && c.Title == retained.Title));
+        var other = await db.Courses.SingleAsync(c => c.Title == fixture.Title && c.InstructorId != owner.Id);
+        Assert.Equal("Another owner's course", other.Description);
+        Assert.False(other.IsPublished);
+        Assert.Null(other.DepartmentId);
+    }
     private static async Task AssertCodingFixturePreservedAsync(AppDbContext db, IServiceProvider services)
     {
         var problem = await db.CodingProblems.SingleAsync(row => row.Activity.Title == "Add Two Numbers");

@@ -118,9 +118,12 @@ function Dashboard({ token }: { token: string }) {
               courses.data && <ul className="divide-y">
                 {courses.data.data.map(({ info, isPublished }) => (
                   <li key={info.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <div className="min-w-0">
                     <Link className="break-words font-medium hover:underline" to={`/instructor/courses/${encodeURIComponent(info.id)}`}>
                       {info.title}
                     </Link>
+                      {info.department && <p className="break-words text-sm text-muted-foreground">{info.department.name}</p>}
+                    </div>
                     <Badge variant={isPublished ? "success" : "outline"}>{isPublished ? "Published" : "Unpublished"}</Badge>
                   </li>
                 ))}

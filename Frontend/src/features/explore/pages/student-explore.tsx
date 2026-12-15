@@ -47,6 +47,7 @@ function ExploreCourseCard({ course, enrolled, enrolling, onEnroll }: ExploreCou
         {instructorName && (
           <p className="text-sm text-muted-foreground">Instructor: {instructorName}</p>
         )}
+        {course.department && <p className="break-words text-sm text-muted-foreground">{course.department.name}</p>}
       </CardContent>
       <CardFooter className="pt-2 border-t">
         <div className="flex items-center justify-between gap-3 w-full">

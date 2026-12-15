@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { ArrowLeftIcon } from "lucide-react";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
@@ -8,23 +8,29 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ApiError, getToken } from "@/lib/api-client";
+import { ApiError } from "@/lib/api-client";
 import { ErrorState, LoadingState } from "@/shared/components/api-states";
 import { courseApi, courseCreateSchema, type CourseCreateRequest, type CourseSetResponse } from "../api/course-api";
 import { CourseBackground } from "../components/course-background";
 import { CourseModuleManagement } from "../components/course-module-management";
 import { useInstructorReviewSession } from "../hooks/use-instructor-review-session";
 
+import { getApiSession, subscribeApiSession } from "@/lib/api-session";
+import { isStaleDepartment } from "@/features/departments/department-api";
+import { DepartmentPicker, useDepartmentChoices } from "../components/department-picker";
+
 export function InstructorCourseDetail() {
   const { courseId } = useParams<{ courseId: string }>();
   const token = useInstructorReviewSession();
   const location = useLocation();
-  if (!token || !courseId) return <p>Course details are unavailable.</p>;
-  return <CourseManagement key={JSON.stringify([token, courseId])} token={token} courseId={courseId}
+  const session = useSyncExternalStore(subscribeApiSession, getApiSession);
+  if (!token || !courseId || session?.token !== token) return <p>Course details are unavailable.</p>;
+  return <CourseManagement key={JSON.stringify([session.id, courseId])} sessionId={session.id} token={token} courseId={courseId}
     created={location.state?.courseCreated === courseId} />;
 }
 
-function CourseManagement({ token, courseId, created }: { token: string; courseId: string; created: boolean }) {
+function CourseManagement({ token, sessionId, courseId, created }: { token: string; sessionId: string; courseId: string; created: boolean }) {
+  const choices = useDepartmentChoices(sessionId);
   const [course, setCourse] = useState<CourseSetResponse | null>(null);
   const [draft, setDraft] = useState<Partial<CourseCreateRequest>>({});
   const [readState, setReadState] = useState<"loading" | "ready" | "failed" | "unavailable">("loading");
@@ -35,9 +41,11 @@ function CourseManagement({ token, courseId, created }: { token: string; courseI
   const [tab, setTab] = useState("content");
   const [contentNeedsAttention, setContentNeedsAttention] = useState(false);
   const mounted = useRef(false);
+  const saveRequest = useRef<AbortController | null>(null);
+  const unconfirmedDepartment = useRef<{ id: string | null } | null>(null);
   const pending = useRef(false);
   const read = useRef<AbortController | null>(null);
-  const active = useCallback(() => mounted.current && getToken() === token, [token]);
+  const active = useCallback(() => mounted.current && getApiSession()?.id === sessionId, [sessionId]);
 
   const refresh = useCallback(async () => {
     if (!active()) return;
@@ -46,16 +54,26 @@ function CourseManagement({ token, courseId, created }: { token: string; courseI
     read.current = request;
     setReadState("loading");
     try {
-      const saved = await courseApi.getOwnedCourse(courseId, request.signal);
+      const saved = await courseApi.getOwnedCourse(courseId, request.signal, sessionId);
       if (!active() || request.signal.aborted) return;
       if (saved.id !== courseId) throw new Error("Course identity mismatch.");
       setCourse(saved);
+      if (unconfirmedDepartment.current) {
+        const intended = unconfirmedDepartment.current.id;
+        const stored = saved.department?.id ?? null;
+        setNotice(stored === intended
+          ? "The stored department matches your selection."
+          : "The stored department differs from your selection. Review it before saving again.");
+        if (stored === intended) setDraft((previous) => previous.departmentId === intended
+          ? { title: previous.title, description: previous.description } : previous);
+        unconfirmedDepartment.current = null;
+      }
       setReadState("ready");
     } catch (err) {
       if (!active() || request.signal.aborted) return;
       setReadState(err instanceof ApiError && err.status === 404 ? "unavailable" : "failed");
     }
-  }, [active, courseId]);
+  }, [active, courseId, sessionId]);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -63,31 +81,38 @@ function CourseManagement({ token, courseId, created }: { token: string; courseI
     return () => {
       mounted.current = false;
       read.current?.abort();
+      saveRequest.current?.abort();
     };
   }, [refresh]);
 
-  async function mutate(operation: () => Promise<CourseSetResponse>, success: string, clearDraft = false) {
+  async function mutate(operation: (signal: AbortSignal) => Promise<CourseSetResponse>, success: string, patch?: Partial<CourseCreateRequest>) {
     if (!active() || pending.current || readState !== "ready") return;
     pending.current = true;
+    const request = new AbortController();
+    saveRequest.current = request;
     setBusy(true);
     setNotice("");
     setMutationError("");
     setUncertain(false);
     try {
-      const saved = await operation();
+      const saved = await operation(request.signal);
       if (!active()) return;
       if (saved.id !== courseId) throw new Error("Course identity mismatch.");
       setCourse(saved);
-      if (clearDraft) setDraft({});
+      if (patch) setDraft((previous) => ({
+        ...(patch.departmentId === undefined && previous.departmentId !== undefined ? { departmentId: previous.departmentId } : {}),
+      }));
       setNotice(success);
       await refresh();
     } catch (err) {
       if (!active()) return;
       if (!(err instanceof ApiError) || err.status === 0 || err.status >= 500) {
+        if (patch?.departmentId !== undefined) unconfirmedDepartment.current = { id: patch.departmentId };
         setUncertain(true);
         setMutationError("The change may have been saved. Check the stored course before making another change.");
         setReadState("failed");
       } else {
+        if (isStaleDepartment(err)) choices.reload();
         setMutationError(err.message);
         if (err.status === 404) setReadState("unavailable");
       }
@@ -97,7 +122,7 @@ function CourseManagement({ token, courseId, created }: { token: string; courseI
     }
   }
 
-  if (getToken() !== token) return null;
+  if (getApiSession()?.id !== sessionId) return null;
   const back = (
     <Link to="/instructor/courses" className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground">
       <ArrowLeftIcon className="size-4" /> Back to My Courses
@@ -115,9 +140,13 @@ function CourseManagement({ token, courseId, created }: { token: string; courseI
   }
 
   const disabled = busy || readState !== "ready";
-  const pendingEdit = Object.keys(draft).length > 0;
+  const pendingEdit = Object.values(draft).some((value) => value !== undefined);
   const title = draft.title ?? course.title;
   const description = draft.description ?? course.description ?? "";
+  const savedDepartmentId = course.department?.id ?? null;
+  const departmentId = draft.departmentId === undefined ? savedDepartmentId : draft.departmentId;
+  const canSaveAssociation = !choices.loading && !choices.error &&
+    (departmentId === null || choices.data?.some((row) => row.id === departmentId));
 
   function save(event: FormEvent) {
     event.preventDefault();
@@ -130,12 +159,17 @@ function CourseManagement({ token, courseId, created }: { token: string; courseI
     const patch: Partial<CourseCreateRequest> = {};
     if (draft.title !== undefined && result.data.title !== course.title) patch.title = result.data.title;
     if (draft.description !== undefined && result.data.description !== (course.description ?? "")) patch.description = result.data.description;
+    if (canSaveAssociation && departmentId !== savedDepartmentId) patch.departmentId = departmentId;
     if (Object.keys(patch).length === 0) {
+      if (departmentId !== savedDepartmentId) {
+        setMutationError("Check the selected department before saving the association.");
+        return;
+      }
       setDraft({});
       setMutationError("");
       return;
     }
-    void mutate(() => courseApi.updateCourse(courseId, patch), "Course details saved.", true);
+    void mutate((signal) => courseApi.updateCourse(courseId, patch, { signal, expectedSessionId: sessionId }), "Course details saved.", patch);
   }
 
   return (
@@ -147,6 +181,7 @@ function CourseManagement({ token, courseId, created }: { token: string; courseI
           <Badge variant={course.isPublished ? "success" : "outline"}>{course.isPublished ? "Published" : "Unpublished"}</Badge>
           <Badge variant="outline">Enrollment {course.enrollmentOpen ? "open" : "closed"}</Badge>
         </div>
+        {course.department && <p className="break-words text-sm text-muted-foreground">{course.department.name}</p>}
         {course.backgroundFileId && <CourseBackground fileId={course.backgroundFileId} className="h-28 w-full rounded-md object-cover" />}
       </div>
       {notice && <p role="status" className="text-sm">{notice}</p>}
@@ -187,6 +222,10 @@ function CourseManagement({ token, courseId, created }: { token: string; courseI
                 <Textarea id="course-description" maxLength={10000} value={description} disabled={busy}
                   onChange={(event) => setDraft((previous) => ({ ...previous, description: event.target.value }))} />
               </div>
+              <DepartmentPicker id="course-department" value={departmentId} saved={course.department}
+                choices={choices} onChange={(id) => setDraft((previous) => ({ ...previous, departmentId: id }))} disabled={disabled} />
+              {!canSaveAssociation && departmentId !== savedDepartmentId &&
+                <p className="text-sm text-muted-foreground">Other detail changes can be saved while the department selection is pending.</p>}
               {uncertain && readState === "ready" && (
                 <div role="status" className="space-y-1 text-sm text-muted-foreground">
                   <p>Stored course checked. Review its saved values before trying again.</p>
@@ -213,7 +252,7 @@ function CourseManagement({ token, courseId, created }: { token: string; courseI
                     <AlertDialogFooter>
                       <AlertDialogCancel>Cancel</AlertDialogCancel>
                       <AlertDialogAction variant="destructive"
-                        onClick={() => void mutate(() => courseApi.setPublication(courseId, false), "Course unpublished.")}>
+                        onClick={() => void mutate((signal) => courseApi.setPublication(courseId, false, { signal, expectedSessionId: sessionId }), "Course unpublished.")}>
                         Unpublish course
                       </AlertDialogAction>
                     </AlertDialogFooter>
@@ -221,11 +260,11 @@ function CourseManagement({ token, courseId, created }: { token: string; courseI
                 </AlertDialog>
               ) : (
                 <Button variant="outline" disabled={disabled}
-                  onClick={() => void mutate(() => courseApi.setPublication(courseId, true), "Course published.")}>Publish course</Button>
+                  onClick={() => void mutate((signal) => courseApi.setPublication(courseId, true, { signal, expectedSessionId: sessionId }), "Course published.")}>Publish course</Button>
               )}
               <Button variant="outline" disabled={disabled} onClick={() => {
                 const open = !course.enrollmentOpen;
-                void mutate(() => courseApi.updateCourse(courseId, { enrollmentOpen: open }), open ? "Enrollment opened." : "Enrollment closed.");
+                void mutate((signal) => courseApi.updateCourse(courseId, { enrollmentOpen: open }, { signal, expectedSessionId: sessionId }), open ? "Enrollment opened." : "Enrollment closed.");
               }}>{course.enrollmentOpen ? "Close enrollment" : "Open enrollment"}</Button>
             </div>
           </section>

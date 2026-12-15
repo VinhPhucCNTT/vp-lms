@@ -1,3 +1,4 @@
+import type { DepartmentSummary } from "@/features/departments/department-api";
 import { z } from "zod";
 import { api } from "@/lib/api-client";
 import { NonNegativeInteger, PaginatedResponse } from "@/shared/types";
@@ -5,6 +6,8 @@ import { ActivityResponse } from "@/features/activity/activity-api";
 
 // Backend DTOs — these match the ASP.NET Core API response shapes.
 // IDs are Sqid-encoded strings and should be treated as opaque.
+
+type MutationContext = { signal: AbortSignal; expectedSessionId: string };
 
 //// COURSE
 
@@ -22,6 +25,7 @@ export type CourseQueryRequest = z.infer<typeof courseQuerySchema>;
 export const courseCreateSchema = z.object({
     title: z.string().trim().min(1, "Enter a course title.").max(200, "Use at most 200 characters."),
     description: z.string().max(10_000, "Use at most 10,000 characters."),
+    departmentId: z.string().nullable().optional(),
 });
 export type CourseCreateRequest = z.infer<typeof courseCreateSchema>;
 export type CoursePatchRequest = Partial<CourseCreateRequest & { enrollmentOpen: boolean }>;
@@ -30,6 +34,7 @@ function toCourseFormData(data: CoursePatchRequest): FormData {
     const form = new FormData();
     if (data.title !== undefined) form.set("title", data.title);
     if (data.description !== undefined) form.set("description", data.description);
+    if (data.departmentId !== undefined) form.set("departmentId", data.departmentId ?? "");
     if (data.enrollmentOpen !== undefined) form.set("enrollmentOpen", String(data.enrollmentOpen));
     return form;
 }
@@ -49,6 +54,7 @@ export interface CourseSetResponse {
     instructorId: string;
     title: string;
     description: string | null;
+    department: DepartmentSummary | null;
     isPublished: boolean;
     enrollmentOpen: boolean;
     backgroundFileId: string | null;
@@ -68,6 +74,7 @@ export interface CourseDetailResponse {
     backgroundFileId: string | null,
     title: string,
     description: string | null,
+    department: DepartmentSummary | null,
     enrollmentCount: number,
     enrollmentOpen: boolean
 }
@@ -187,15 +194,15 @@ export const courseApi = {
         return api.get<EnrollmentResponse[]>("/api/enrollment/user");
     },
 
-    async getInstructorCourses(pageNumber = 1, pageSize = 10, title = "", isPublished?: boolean, signal?: AbortSignal) {
+    async getInstructorCourses(pageNumber = 1, pageSize = 10, title = "", isPublished?: boolean, signal?: AbortSignal, expectedSessionId?: string) {
         const params = new URLSearchParams({ pageNumber: String(pageNumber), pageSize: String(pageSize) });
         if (title) params.set("title", title);
         if (isPublished !== undefined) params.set("isPublished", String(isPublished));
-        return api.get<PaginatedResponse<InstructorCourseResponse>>(`/api/course/instructor?${params}`, { signal });
+        return api.get<PaginatedResponse<InstructorCourseResponse>>(`/api/course/instructor?${params}`, { signal, expectedSessionId });
     },
 
-    async getOwnedCourse(courseId: string, signal?: AbortSignal) {
-        return api.get<CourseSetResponse>(`/api/course/instructor/${encodeURIComponent(courseId)}`, { signal });
+    async getOwnedCourse(courseId: string, signal?: AbortSignal, expectedSessionId?: string) {
+        return api.get<CourseSetResponse>(`/api/course/instructor/${encodeURIComponent(courseId)}`, { signal, expectedSessionId });
     },
 
     // Enroll in a course
@@ -208,20 +215,20 @@ export const courseApi = {
         await api.post(`/api/enrollment/unenroll/${courseId}`);
     },
 
-    async createCourse(data: CourseCreateRequest): Promise<CourseSetResponse> {
-        const course = await api.post<CourseSetResponse>("/api/course", toCourseFormData(data));
+    async createCourse(data: CourseCreateRequest, context: MutationContext): Promise<CourseSetResponse> {
+        const course = await api.post<CourseSetResponse>("/api/course", toCourseFormData(data), context);
         if (typeof course?.id !== "string" || course.id.length === 0) {
             throw new Error("The course identity could not be confirmed.");
         }
         return course;
     },
 
-    async updateCourse(courseId: string, data: CoursePatchRequest): Promise<CourseSetResponse> {
-        return api.patch<CourseSetResponse>(`/api/course/${encodeURIComponent(courseId)}`, toCourseFormData(data));
+    async updateCourse(courseId: string, data: CoursePatchRequest, context: MutationContext): Promise<CourseSetResponse> {
+        return api.patch<CourseSetResponse>(`/api/course/${encodeURIComponent(courseId)}`, toCourseFormData(data), context);
     },
 
-    async setPublication(courseId: string, published: boolean): Promise<CourseSetResponse> {
+    async setPublication(courseId: string, published: boolean, context: MutationContext): Promise<CourseSetResponse> {
         const action = published ? "publish" : "unpublish";
-        return api.post<CourseSetResponse>(`/api/course/${encodeURIComponent(courseId)}/${action}`);
+        return api.post<CourseSetResponse>(`/api/course/${encodeURIComponent(courseId)}/${action}`, undefined, context);
     },
 };

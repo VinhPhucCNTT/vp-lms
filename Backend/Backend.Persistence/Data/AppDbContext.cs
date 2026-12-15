@@ -58,6 +58,8 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     {
         base.OnModelCreating(modelBuilder);
 
+        modelBuilder.HasCollation("department_name_ci", locale: "und-u-ks-level2", provider: "icu", deterministic: false);
+
         // Apply all configurations from this assembly
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
         modelBuilder.HasDbFunction(typeof(JudgeDatabaseClock).GetMethod(nameof(JudgeDatabaseClock.UtcNow))!)

@@ -13,6 +13,8 @@ public class CourseProfile : Profile
         CreateMap<long?, string?>()
             .ConvertUsing<NullableSqidTypeConverter>();
 
+        CreateMap<Department, DepartmentSummary>().MapSqidId();
+
         CreateMap<Course, CourseResponse>()
             .MapSqidId();
 
